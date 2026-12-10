@@ -2,7 +2,7 @@ name: Build & Release
 
 on:
   push:
-    branches: [main, claude/dreamy-ride-tte4jy]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
