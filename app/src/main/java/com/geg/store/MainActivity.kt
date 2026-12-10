@@ -30,7 +30,7 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 /** Um app listado em apps.json. */
-data class AppEntry(val name: String, val repo: String, val pkg: String)
+data class AppEntry(val name: String, val repo: String, val pkg: String = "")
 
 /** Última release do GitHub que contém um .apk. */
 data class Release(val tag: String, val publicUrl: String, val apiUrl: String, val size: Long)
@@ -39,6 +39,7 @@ class MainActivity : Activity() {
 
     companion object {
         // Lista de apps buscada daqui (editar apps.json no GitHub não exige recompilar a loja).
+        const val OWNER = "gabrielescorelguerra"
         const val APPS_URL = "https://raw.githubusercontent.com/gabrielescorelguerra/geg-store/main/apps.json"
     }
 
@@ -67,12 +68,13 @@ class MainActivity : Activity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menu.add(0, 1, 0, "Atualizar lista")
-        menu.add(0, 2, 1, "Token do GitHub (repos privados)")
+        menu.add(0, 3, 1, "Escolher apps")
+        menu.add(0, 2, 2, "Token do GitHub (repos privados)")
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) { 1 -> reload(); 2 -> askToken() }
+        when (item.itemId) { 1 -> reload(); 2 -> askToken(); 3 -> pickApps() }
         return true
     }
 
@@ -92,6 +94,36 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun pickApps() {
+        Toast.makeText(this, "Carregando repositórios…", Toast.LENGTH_SHORT).show()
+        pool.execute {
+            try {
+                val url = if (token.isNotEmpty()) "https://api.github.com/user/repos?per_page=100&affiliation=owner"
+                          else "https://api.github.com/users/$OWNER/repos?per_page=100"
+                val arr = JSONArray(httpText(url, token.ifEmpty { null }))
+                val repos = (0 until arr.length()).map { arr.getJSONObject(it).getString("full_name") }
+                    .filter { it.startsWith("$OWNER/") }.sorted()
+                val fixed = apps.map { it.repo }.toSet()
+                val sel = prefs.getStringSet("selected", emptySet()).orEmpty().toMutableSet()
+                ui.post {
+                    val checked = BooleanArray(repos.size) { repos[it] in sel }
+                    AlertDialog.Builder(this)
+                        .setTitle("Quais apps mostrar?")
+                        .setMultiChoiceItems(repos.map { it.substringAfter('/') }.toTypedArray(), checked) { _, i, on ->
+                            if (on) sel.add(repos[i]) else sel.remove(repos[i])
+                        }
+                        .setPositiveButton("OK") { _, _ ->
+                            prefs.edit().putStringSet("selected", sel.filter { it !in fixed }.toSet()).apply(); reload()
+                        }
+                        .setNegativeButton("Cancelar", null)
+                        .show()
+                }
+            } catch (e: Exception) {
+                ui.post { Toast.makeText(this, "Erro: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
     // ---------- carregamento ----------
 
     private fun reload() {
@@ -102,8 +134,12 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 parseApps(assets.open("apps.json").bufferedReader().readText())
             }
-            ui.post { apps.clear(); apps.addAll(list); releases.clear(); adapter.notifyDataSetChanged() }
-            list.forEach { app -> pool.execute { fetchRelease(app) } }
+            val chosen = prefs.getStringSet("selected", emptySet()).orEmpty()
+                .filter { r -> list.none { it.repo == r } }.sorted()
+                .map { AppEntry(it.substringAfter('/'), it) }
+            val all = list + chosen
+            ui.post { apps.clear(); apps.addAll(all); releases.clear(); adapter.notifyDataSetChanged() }
+            all.forEach { app -> pool.execute { fetchRelease(app) } }
         }
     }
 
@@ -111,7 +147,7 @@ class MainActivity : Activity() {
         val arr = JSONArray(json)
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            AppEntry(o.getString("name"), o.getString("repo"), o.getString("package"))
+            AppEntry(o.getString("name"), o.getString("repo"), o.optString("package"))
         }
     }
 
@@ -133,12 +169,12 @@ class MainActivity : Activity() {
                 if (found != null) break
             }
             ui.post {
-                releases[app.pkg] = found
-                if (found == null) errors[app.pkg] = "Nenhuma release com .apk"
+                releases[app.repo] = found
+                if (found == null) errors[app.repo] = "Nenhuma release com .apk"
                 adapter.notifyDataSetChanged()
             }
         } catch (e: Exception) {
-            ui.post { errors[app.pkg] = "Erro: ${e.message}"; adapter.notifyDataSetChanged() }
+            ui.post { errors[app.repo] = "Erro: ${e.message}"; adapter.notifyDataSetChanged() }
         }
     }
 
@@ -170,37 +206,40 @@ class MainActivity : Activity() {
 
     // ---------- instalação ----------
 
-    private fun installedInfo(pkg: String) = try {
+    /** package do apps.json, ou o que a loja aprendeu ao baixar o APK. */
+    private fun pkgOf(app: AppEntry) = app.pkg.ifEmpty { prefs.getString("pkg_${app.repo}", "").orEmpty() }
+
+    private fun installedInfo(pkg: String) = if (pkg.isEmpty()) null else try {
         packageManager.getPackageInfo(pkg, 0)
     } catch (e: PackageManager.NameNotFoundException) { null }
 
     private fun state(app: AppEntry): String {
-        val rel = releases[app.pkg] ?: return "none"
-        val info = installedInfo(app.pkg) ?: return "install"
+        val rel = releases[app.repo] ?: return "none"
+        val info = installedInfo(pkgOf(app)) ?: return "install"
         // confirma instalação pendente (o usuário concluiu o instalador)
-        prefs.getString("pending_${app.pkg}", null)?.let { p ->
+        prefs.getString("pending_${app.repo}", null)?.let { p ->
             val (tag, t) = p.split("|")
             if (info.lastUpdateTime > t.toLong()) {
-                prefs.edit().putString("tag_${app.pkg}", tag).remove("pending_${app.pkg}").apply()
+                prefs.edit().putString("tag_${app.repo}", tag).remove("pending_${app.repo}").apply()
             }
         }
         val v = info.versionName.orEmpty()
-        val same = v == rel.tag || v == rel.tag.removePrefix("v") || prefs.getString("tag_${app.pkg}", null) == rel.tag
+        val same = v == rel.tag || v == rel.tag.removePrefix("v") || prefs.getString("tag_${app.repo}", null) == rel.tag
         return if (same) "ok" else "update"
     }
 
     private fun download(app: AppEntry) {
-        val rel = releases[app.pkg] ?: return
+        val rel = releases[app.repo] ?: return
         if (!packageManager.canRequestPackageInstalls()) {
             Toast.makeText(this, "Permita instalar apps desta fonte e toque de novo", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             return
         }
-        progress[app.pkg] = -1; adapter.notifyDataSetChanged()
+        progress[app.repo] = -1; adapter.notifyDataSetChanged()
         pool.execute {
             try {
                 val dir = File(cacheDir, "apks").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
-                val out = File(dir, "${app.pkg}.apk")
+                val out = File(dir, app.repo.replace("/", "_") + ".apk")
                 val t = token.ifEmpty { null }
                 val c = if (t != null) open(rel.apiUrl, t, "application/octet-stream") else open(rel.publicUrl, null, null)
                 val total = if (c.contentLengthLong > 0) c.contentLengthLong else rel.size
@@ -212,14 +251,17 @@ class MainActivity : Activity() {
                             val n = inp.read(buf); if (n < 0) break
                             o.write(buf, 0, n); done += n
                             val pct = if (total > 0) (done * 100 / total).toInt() else -1
-                            if (pct != last) { last = pct; ui.post { progress[app.pkg] = pct; adapter.notifyDataSetChanged() } }
+                            if (pct != last) { last = pct; ui.post { progress[app.repo] = pct; adapter.notifyDataSetChanged() } }
                         }
                     }
                 }
-                ui.post { progress.remove(app.pkg); adapter.notifyDataSetChanged(); install(app, rel, out) }
+                packageManager.getPackageArchiveInfo(out.path, 0)?.packageName?.let {
+                    prefs.edit().putString("pkg_${app.repo}", it).apply()
+                }
+                ui.post { progress.remove(app.repo); adapter.notifyDataSetChanged(); install(app, rel, out) }
             } catch (e: Exception) {
                 ui.post {
-                    progress.remove(app.pkg); adapter.notifyDataSetChanged()
+                    progress.remove(app.repo); adapter.notifyDataSetChanged()
                     Toast.makeText(this, "Falha no download: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -227,8 +269,8 @@ class MainActivity : Activity() {
     }
 
     private fun install(app: AppEntry, rel: Release, file: File) {
-        val last = installedInfo(app.pkg)?.lastUpdateTime ?: 0L
-        prefs.edit().putString("pending_${app.pkg}", "${rel.tag}|$last").apply()
+        val last = installedInfo(pkgOf(app))?.lastUpdateTime ?: 0L
+        prefs.edit().putString("pending_${app.repo}", "${rel.tag}|$last").apply()
         val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
         startActivity(Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -257,15 +299,15 @@ class MainActivity : Activity() {
             }
             texts.addView(TextView(this@MainActivity).apply { text = app.name; textSize = 18f })
             val st = state(app)
-            val installed = installedInfo(app.pkg)?.versionName
+            val installed = installedInfo(pkgOf(app))?.versionName
             val sub = when {
-                errors[app.pkg] != null -> errors[app.pkg]!!
-                !releases.containsKey(app.pkg) -> "Carregando…"
-                else -> "Instalado: ${installed ?: "—"}  •  Disponível: ${releases[app.pkg]?.tag ?: "—"}"
+                errors[app.repo] != null -> errors[app.repo]!!
+                !releases.containsKey(app.repo) -> "Carregando…"
+                else -> "Instalado: ${installed ?: "—"}  •  Disponível: ${releases[app.repo]?.tag ?: "—"}"
             }
             texts.addView(TextView(this@MainActivity).apply { text = sub; textSize = 13f; alpha = 0.7f })
             row.addView(texts)
-            val pr = progress[app.pkg]
+            val pr = progress[app.repo]
             row.addView(Button(this@MainActivity).apply {
                 when {
                     pr != null -> { text = if (pr >= 0) "$pr%" else "…"; isEnabled = false }

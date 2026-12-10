@@ -15,7 +15,10 @@ gh secret set KEY_ALIAS -b geg
 Guarde o `geg.jks` em lugar seguro (não commite). Depois faça merge na `main` ou rode o workflow manualmente,
 baixe `geg-store.apk` da aba **Releases** e instale uma vez; a loja se atualiza sozinha (ela está na própria lista).
 
-## Adicionar apps
+## Escolher apps
+No app: menu ⋮ → *Escolher apps* lista todos os seus repositórios; marque os que quer ver (a escolha fica salva no celular).
+
+## Adicionar apps fixos
 Edite `apps.json` (a loja lê da `main`, sem recompilar):
 ```json
 { "name": "Meu App", "repo": "usuario/meu-app", "package": "com.exemplo.meuapp" }
