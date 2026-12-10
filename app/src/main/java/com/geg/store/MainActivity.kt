@@ -10,7 +10,29 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.graphics.BitmapFactory
+import android.graphics.Outline
+import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.ProgressBar
 import android.view.Menu
+import android.graphics.BitmapFactory
+import android.graphics.Outline
+import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.ProgressBar
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
@@ -30,7 +52,7 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 /** Um app listado em apps.json. */
-data class AppEntry(val name: String, val repo: String, val pkg: String = "")
+data class AppEntry(val name: String, val repo: String, val pkg: String = "", val icon: String = "")
 
 /** Última release do GitHub que contém um .apk. */
 data class Release(val tag: String, val publicUrl: String, val apiUrl: String, val size: Long)
@@ -48,6 +70,8 @@ class MainActivity : Activity() {
     private val apps = mutableListOf<AppEntry>()
     private val releases = mutableMapOf<String, Release?>()   // chave = package
     private val errors = mutableMapOf<String, String>()
+    private val icons = mutableMapOf<String, Drawable>()      // ícones baixados do repo
+    private val iconTried = mutableSetOf<String>()
     private val progress = mutableMapOf<String, Int>()        // -1 = indeterminado
     private lateinit var adapter: Adapter
     private val prefs by lazy { getSharedPreferences("store", MODE_PRIVATE) }
@@ -57,7 +81,11 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         title = "GEG Store"
         adapter = Adapter()
-        setContentView(ListView(this).also { it.adapter = adapter; it.divider = null })
+        val dp = resources.displayMetrics.density
+        setContentView(ListView(this).also {
+            it.adapter = adapter; it.divider = null; it.selector = android.graphics.drawable.ColorDrawable(0)
+            it.clipToPadding = false; it.setPadding(0, (8 * dp).toInt(), 0, (24 * dp).toInt())
+        })
         reload()
     }
 
@@ -147,7 +175,7 @@ class MainActivity : Activity() {
         val arr = JSONArray(json)
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            AppEntry(o.getString("name"), o.getString("repo"), o.optString("package"))
+            AppEntry(o.getString("name"), o.getString("repo"), o.optString("package"), o.optString("icon"))
         }
     }
 
@@ -170,6 +198,7 @@ class MainActivity : Activity() {
             }
             ui.post {
                 releases[app.repo] = found
+                loadRemoteIcon(app)
                 if (found == null) errors[app.repo] = "Nenhuma release com .apk"
                 adapter.notifyDataSetChanged()
             }
@@ -278,6 +307,21 @@ class MainActivity : Activity() {
         })
     }
 
+    /** Tenta o icon do apps.json, senão icon.png na raiz do repo (público). Falhou → letra colorida. */
+    private fun loadRemoteIcon(app: AppEntry) {
+        if (!iconTried.add(app.repo)) return
+        pool.execute {
+            val urls = listOfNotNull(app.icon.ifEmpty { null }, "https://raw.githubusercontent.com/${app.repo}/HEAD/icon.png")
+            for (u in urls) {
+                try {
+                    val bmp = open(u, null, null).inputStream.use { BitmapFactory.decodeStream(it) } ?: continue
+                    ui.post { icons[app.repo] = BitmapDrawable(resources, bmp); adapter.notifyDataSetChanged() }
+                    return@execute
+                } catch (e: Exception) { /* tenta o próximo */ }
+            }
+        }
+    }
+
     // ---------- lista ----------
 
     private inner class Adapter : BaseAdapter() {
@@ -285,39 +329,93 @@ class MainActivity : Activity() {
         override fun getItem(i: Int) = apps[i]
         override fun getItemId(i: Int) = i.toLong()
 
+        private val dp get() = resources.displayMetrics.density
+        private fun px(v: Int) = (v * dp).toInt()
+        private fun col(id: Int) = getColor(id)
+        private fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius * dp }
+
+        private fun iconView(app: AppEntry): View {
+            val size = px(52)
+            val drawable: Drawable? = try { packageManager.getApplicationIcon(pkgOf(app).ifEmpty { "-" }) }
+                catch (e: Exception) { icons[app.repo] }
+            val box = FrameLayout(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(size, size).also { it.rightMargin = px(14) }
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, 13 * dp) }
+                }
+                clipToOutline = true
+            }
+            if (drawable != null) {
+                box.addView(ImageView(this@MainActivity).apply { setImageDrawable(drawable); scaleType = ImageView.ScaleType.FIT_CENTER })
+            } else {
+                val hue = ((app.name.hashCode() % 360) + 360) % 360
+                box.background = shape(android.graphics.Color.HSVToColor(floatArrayOf(hue.toFloat(), 0.55f, 0.80f)), 13)
+                box.addView(TextView(this@MainActivity).apply {
+                    text = app.name.firstOrNull()?.uppercase() ?: "?"
+                    textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFFFFFFFF.toInt()); gravity = Gravity.CENTER
+                }, FrameLayout.LayoutParams(-1, -1))
+            }
+            return box
+        }
+
         override fun getView(i: Int, convert: View?, parent: ViewGroup): View {
             val app = apps[i]
-            val dp = resources.displayMetrics.density
-            val row = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
-                gravity = android.view.Gravity.CENTER_VERTICAL
+            val st = state(app)
+            val rel = releases[app.repo]
+            val installed = installedInfo(pkgOf(app))?.versionName
+            val pr = progress[app.repo]
+
+            val (status, statusColor) = when {
+                pr != null -> (if (pr >= 0) "Baixando… $pr%" else "Preparando…") to col(R.color.accent)
+                errors[app.repo] != null -> errors[app.repo]!! to col(R.color.err)
+                !releases.containsKey(app.repo) -> "Carregando…" to col(R.color.text2)
+                st == "install" -> "Não instalado · ${rel?.tag}" to col(R.color.text2)
+                st == "update" -> "Nova versão ${rel?.tag} (instalada: $installed)" to col(R.color.accent)
+                st == "ok" -> "Atualizado · ${rel?.tag}" to col(R.color.ok)
+                else -> "Sem release" to col(R.color.text2)
             }
-            val texts = LinearLayout(this@MainActivity).apply {
+
+            val info = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            texts.addView(TextView(this@MainActivity).apply { text = app.name; textSize = 18f })
-            val st = state(app)
-            val installed = installedInfo(pkgOf(app))?.versionName
-            val sub = when {
-                errors[app.repo] != null -> errors[app.repo]!!
-                !releases.containsKey(app.repo) -> "Carregando…"
-                else -> "Instalado: ${installed ?: "—"}  •  Disponível: ${releases[app.repo]?.tag ?: "—"}"
-            }
-            texts.addView(TextView(this@MainActivity).apply { text = sub; textSize = 13f; alpha = 0.7f })
-            row.addView(texts)
-            val pr = progress[app.repo]
-            row.addView(Button(this@MainActivity).apply {
-                when {
-                    pr != null -> { text = if (pr >= 0) "$pr%" else "…"; isEnabled = false }
-                    st == "install" -> { text = "Baixar"; setOnClickListener { download(app) } }
-                    st == "update" -> { text = "Atualizar"; setOnClickListener { download(app) } }
-                    st == "ok" -> { text = "Atualizado"; isEnabled = false }
-                    else -> { text = "—"; isEnabled = false }
-                }
+            info.addView(TextView(this@MainActivity).apply {
+                text = app.name; textSize = 16f; typeface = Typeface.DEFAULT_BOLD
+                setTextColor(col(R.color.text)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             })
-            return row
+            info.addView(TextView(this@MainActivity).apply {
+                text = status; textSize = 13f; setTextColor(statusColor); setPadding(0, px(2), 0, 0)
+            })
+            if (pr != null) {
+                info.addView(ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    isIndeterminate = pr < 0; max = 100; progress = pr.coerceAtLeast(0)
+                    progressTintList = android.content.res.ColorStateList.valueOf(col(R.color.accent))
+                    layoutParams = LinearLayout.LayoutParams(-1, px(6)).also { it.topMargin = px(8) }
+                })
+            }
+
+            val enabled = pr == null && (st == "install" || st == "update")
+            val label = when { pr != null -> "…"; st == "install" -> "Baixar"; st == "update" -> "Atualizar"; st == "ok" -> "Atualizado"; else -> "—" }
+            val button = Button(this@MainActivity).apply {
+                text = label; isAllCaps = false; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
+                stateListAnimator = null; minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                setPadding(px(18), 0, px(18), 0)
+                background = shape(if (enabled) col(R.color.accent) else col(R.color.btn_off), 20)
+                setTextColor(if (enabled) 0xFFFFFFFF.toInt() else col(R.color.btn_off_text))
+                isEnabled = enabled
+                if (enabled) setOnClickListener { download(app) }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(40)).also { it.leftMargin = px(10) }
+            }
+
+            val card = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(14), px(14), px(14), px(14))
+                background = shape(col(R.color.card), 18); elevation = 2 * dp
+                addView(iconView(app)); addView(info); addView(button)
+            }
+            return FrameLayout(this@MainActivity).apply {
+                setPadding(px(16), px(6), px(16), px(6)); addView(card)
+            }
         }
     }
 }

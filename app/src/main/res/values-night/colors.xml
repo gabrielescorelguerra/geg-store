@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bar">#151A21</color>
+    <color name="bg">#0C0F14</color>
+    <color name="card">#171C24</color>
+    <color name="text">#E8ECF2</color>
+    <color name="text2">#9AA4B2</color>
+    <color name="accent">#4C9AFF</color>
+    <color name="ok">#3FB950</color>
+    <color name="err">#F97066</color>
+    <color name="btn_off">#262D38</color>
+    <color name="btn_off_text">#6F7A8A</color>
+</resources>
