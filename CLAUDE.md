@@ -1,0 +1,36 @@
+# GEG Store — contexto para o Claude
+
+Loja pessoal de APKs para Android. Lista apps cujas **GitHub Releases** têm um `.apk` anexado e mostra
+**Baixar / Atualizar / Atualizado**. Uso pessoal do dono (Gabriel), repositório público.
+
+## Stack
+- App Android em **Kotlin**, sem Compose e sem AppCompat: `Activity` + `ListView` com views montadas em código.
+  Única dependência: `androidx.core` (FileProvider). minSdk 24, targetSdk/compileSdk 34.
+- Build: Gradle (AGP 8.5.2, Kotlin 1.9.24), JDK 17. Não há Gradle wrapper; o CI usa `gradle/actions/setup-gradle` com Gradle 8.9.
+- Tudo está em `app/src/main/java/com/geg/store/MainActivity.kt`. Cores e tema em `res/values*/` (há versão `-night`).
+
+## Como funciona
+- Lista de apps: `apps.json` na `main` (lido via raw.githubusercontent, com cópia embutida em `app/src/main/assets/apps.json` como fallback) **mais** os repos que o usuário marca em *Menu ⋮ → Escolher apps* (guardado em SharedPreferences).
+- Para cada app: `GET /repos/{repo}/releases`, pega a release mais recente não-draft com asset `.apk`.
+- Estado = instalado? (`PackageManager`) + comparação da **tag da release** com o `versionName` instalado. Se o `versionName` não bate com a tag, usa a última tag que a própria loja instalou (confirmada por `lastUpdateTime`).
+- O `package` de apps escolhidos na lista é descoberto com `getPackageArchiveInfo` no primeiro download.
+- Download com redirects manuais; o token do GitHub (menu ⋮) só é enviado para `api.github.com`. Instalação via `ACTION_VIEW` + FileProvider.
+- Ícone: app instalado → ícone real; senão `icon.png` na raiz do repo (ou campo `icon` do `apps.json`); senão letra colorida.
+
+## Build e release (CI)
+- `.github/workflows/build.yml` dispara só em **push na `main`** e em `workflow_dispatch`; ignora mudanças só em `*.md`/`docs/`.
+- Gera `geg-store.apk` e publica a release `build-N` (N = `github.run_number`). O app recebe `versionCode = N` e `versionName = "build-N"`, por isso **tag = versionName**.
+- Assinatura via **GitHub Secrets**: `KEYSTORE_B64` (jks em base64), `KEYSTORE_PASSWORD`, `KEY_ALIAS`. O mesmo valor de senha vale para store e key. **Nunca commitar o `.jks`**. Perder a chave = não dá mais para atualizar por cima.
+- O runner `ubuntu-latest` já traz o Android SDK; não usar `android-actions/setup-android` (falhou no sdkmanager).
+
+## Regras ao mexer aqui
+- Mantenha tudo em views programáticas; não adicionar bibliotecas sem necessidade.
+- Não há como compilar no ambiente do Claude (sem Android SDK); a validação é o build do GitHub Actions. Sempre peça/leia o log do Actions em vez de presumir que compila.
+- O repo `gabrielescorelguerra/geg-store` vai ser movido para a organização `geg-labs`: ao mover, atualizar `APPS_URL` e `OWNER` em `MainActivity.kt` e o repo da própria loja no `apps.json` (ver `docs/MIGRACAO-GEG-LABS.md`).
+- Commits e pushes: só na `main` quando o usuário pedir; não abrir PR sem pedido.
+
+## Documentos
+- `docs/CONVENCOES-APPS.md` — o que cada repo de app precisa para aparecer na loja (workflow padrão incluso).
+- `docs/MIGRACAO-GEG-LABS.md` — checklist da mudança para a organização.
+- `docs/DECISOES.md` — por que as coisas são como são.
+- `README.md` — configuração inicial (chave de assinatura) para humanos.
