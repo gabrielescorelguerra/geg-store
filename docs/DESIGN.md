@@ -4,7 +4,7 @@ Arquivo Figma: https://www.figma.com/design/NhnU3tu6YZyTlazm0kmcAF
 - Página **GEG Store · Final (A)**: componentes e telas da direção escolhida.
 - Página **Direções**: as 3 propostas iniciais (A · Laboratório, B · Terminal, C · Bento) e os ícones de app.
 
-Este documento descreve o design proposto. Implementação em andamento, por fatias (cores, cabeçalho, cartão, cartão expandido e Ajustes com token + tema já feitos; o resto do documento ainda é só proposta); ver "Implementação" no fim e o CLAUDE.md.
+Este documento descreve o design proposto. Implementação em andamento, por fatias (cores, cabeçalho, cartão, cartão expandido, Ajustes com token + tema, chips/busca/Atualizar tudo e Escolher apps já feitos; o resto do documento ainda é só proposta); ver "Implementação" no fim e o CLAUDE.md.
 
 ## Direção escolhida: A · Laboratório
 Puxa direto do logo da geg-labs: cabeçalho com gradiente verde e padrão orgânico, cartões brancos (ou escuros)

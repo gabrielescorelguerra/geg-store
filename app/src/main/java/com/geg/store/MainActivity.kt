@@ -68,6 +68,9 @@ data class Release(
 /** Contexto do último erro de um app (mostrado no cartão expandido). */
 data class ErrMeta(val url: String, val tech: String, val at: Long, val tries: Int)
 
+/** Linha da tela Escolher apps. type: 0 = título de grupo, 1 = repo, 2 = rodapé, 3 = mensagem; pos: 0 único, 1 primeiro, 2 meio, 3 último. */
+data class PItem(val type: Int, val text: String = "", val repo: String = "", val pos: Int = 0)
+
 /** Progresso de download: pct -1 = ainda sem tamanho conhecido. */
 data class Prog(val pct: Int, val done: Long, val total: Long)
 
@@ -97,6 +100,16 @@ class MainActivity : Activity() {
     private lateinit var mainRoot: View
     private var statusTop = 0
     private var inSettings = false
+    private var inPicker = false
+    private var fixed: Set<String> = emptySet()                 // repos do apps.json (não dá para desmarcar)
+    private var pickerRepos: List<String> = emptyList()
+    private var pickerLoading = false
+    private var pickerError: String? = null
+    private var pickerOwner: String? = null
+    private var pickerQuery = ""
+    private val repoTag = mutableMapOf<String, String>()        // tag com APK; "" = sem APK; "?" = falhou
+    private val repoFetching = mutableSetOf<String>()
+    private var pickerAdapter: PickerAdapter? = null
     private lateinit var listView: ListView
     private lateinit var chipsRow: LinearLayout
     private lateinit var barView: View
@@ -130,7 +143,7 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (inSettings) showMain() else if (searching) closeSearch() else super.onBackPressed()
+        if (inSettings || inPicker) showMain() else if (searching) closeSearch() else super.onBackPressed()
     }
 
     /** Ícones da barra de status: claros sobre o gradiente, escuros sobre o fundo claro dos Ajustes. */
@@ -408,6 +421,7 @@ class MainActivity : Activity() {
 
     private fun showMain() {
         inSettings = false
+        inPicker = false
         applySystemBars(false)
         setContentView(mainRoot)
     }
@@ -562,11 +576,68 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun pickApps() {
-        Toast.makeText(this, "Carregando repositórios…", Toast.LENGTH_SHORT).show()
+    // ---------- Escolher apps ----------
+
+    private fun selectedSet(): Set<String> = prefs.getStringSet("selected", emptySet()).orEmpty()
+
+    /** Liga/desliga um repo na loja sem recarregar tudo. Repos do apps.json (fixos) não mudam. */
+    private fun setSelected(repo: String, on: Boolean) {
+        if (repo in fixed) return
+        val sel = selectedSet().toMutableSet()
+        if (on) sel.add(repo) else sel.remove(repo)
+        prefs.edit().putStringSet("selected", sel).apply()
+        if (on) {
+            if (apps.none { it.repo == repo }) {
+                val e = AppEntry(repo.substringAfter('/'), repo)
+                apps.add(e)
+                pool.execute { fetchRelease(e) }
+            }
+        } else {
+            apps.removeAll { it.repo == repo }
+            releases.remove(repo); errors.remove(repo); errMeta.remove(repo)
+            if (expanded == repo) expanded = null
+        }
+        adapter.notifyDataSetChanged()
+    }
+
+    /** "APK em build-19" / "sem release com APK": null = ainda não sabemos. */
+    private fun apkInfo(repo: String): String? {
+        if (releases.containsKey(repo)) return releases[repo]?.tag ?: ""
+        return repoTag[repo]
+    }
+
+    private fun fetchRepoTag(repo: String) {
+        if (!repoFetching.add(repo)) return
+        pool.execute {
+            val tag = try {
+                val arr = JSONArray(httpText("https://api.github.com/repos/$repo/releases?per_page=10", token.ifEmpty { null }))
+                var found = ""
+                for (i in 0 until arr.length()) {
+                    val r = arr.getJSONObject(i)
+                    if (r.optBoolean("draft")) continue
+                    val assets = r.getJSONArray("assets")
+                    var has = false
+                    for (j in 0 until assets.length()) {
+                        if (assets.getJSONObject(j).getString("name").endsWith(".apk")) { has = true; break }
+                    }
+                    if (has) { found = r.getString("tag_name"); break }
+                }
+                found
+            } catch (e: Exception) { "?" }
+            ui.post {
+                repoTag[repo] = tag
+                repoFetching.remove(repo)
+                pickerAdapter?.notifyDataSetChanged()
+            }
+        }
+    }
+
+    /** Lista os repos dos donos em OWNERS (com token: tudo que o usuário acessa nesses donos). */
+    private fun loadRepoList() {
+        pickerLoading = true; pickerError = null
+        pickerAdapter?.refresh()
         pool.execute {
             try {
-                // com token: tudo que o usuário acessa (inclui privados e da organização); sem token: repos públicos de cada dono
                 val names = mutableSetOf<String>()
                 val urls = if (token.isNotEmpty())
                     listOf("https://api.github.com/user/repos?affiliation=owner,collaborator,organization_member&per_page=100")
@@ -579,25 +650,182 @@ class MainActivity : Activity() {
                     }
                 }
                 val repos = names.filter { n -> OWNERS.any { n.startsWith("$it/") } }.sorted()
-                val fixed = apps.map { it.repo }.toSet()
-                val sel = prefs.getStringSet("selected", emptySet()).orEmpty().toMutableSet()
-                ui.post {
-                    val checked = BooleanArray(repos.size) { repos[it] in sel }
-                    AlertDialog.Builder(this)
-                        .setTitle("Quais apps mostrar?")
-                        .setMultiChoiceItems(repos.toTypedArray(), checked) { _, i, on ->
-                            if (on) sel.add(repos[i]) else sel.remove(repos[i])
-                        }
-                        .setPositiveButton("OK") { _, _ ->
-                            prefs.edit().putStringSet("selected", sel.filter { it !in fixed }.toSet()).apply(); reload()
-                        }
-                        .setNegativeButton("Cancelar", null)
-                        .show()
-                }
+                ui.post { pickerRepos = repos; pickerLoading = false; pickerAdapter?.refresh() }
             } catch (e: Exception) {
-                ui.post { Toast.makeText(this, "Erro: ${e.message}", Toast.LENGTH_LONG).show() }
+                val msg = describe(e)
+                ui.post { pickerLoading = false; pickerError = msg; pickerAdapter?.refresh() }
             }
         }
+    }
+
+    /** Aceita "dono/repo" ou um endereço do GitHub. */
+    private fun parseRepo(text: String): String? {
+        val t = text.trim().removeSuffix("/").removeSuffix(".git")
+        val url = Regex("github\\.com/([^/\\s]+)/([^/\\s?#]+)").find(t)
+        if (url != null) return url.groupValues[1] + "/" + url.groupValues[2].removeSuffix(".git")
+        val plain = Regex("^([^/\\s]+)/([^/\\s]+)$").find(t) ?: return null
+        return plain.groupValues[1] + "/" + plain.groupValues[2]
+    }
+
+    private fun addRepoDialog() {
+        val input = EditText(this)
+        input.hint = "dono/repositório ou endereço do GitHub"
+        input.setSingleLine(true)
+        AlertDialog.Builder(this)
+            .setTitle("Adicionar repositório")
+            .setView(input)
+            .setPositiveButton("Adicionar") { _, _ ->
+                val repo = parseRepo(input.text.toString())
+                if (repo == null) {
+                    Toast.makeText(this, "Endereço inválido", Toast.LENGTH_SHORT).show()
+                } else {
+                    if (repo !in pickerRepos) pickerRepos = (pickerRepos + repo).sorted()
+                    setSelected(repo, true)
+                    pickerAdapter?.refresh()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Tela Escolher apps: busca, filtro por dono, grupos Na loja / Outros repositórios. */
+    private fun pickApps() {
+        inPicker = true
+        inSettings = false
+        pickerQuery = ""
+        pickerOwner = null
+        applySystemBars(!isDark)
+        val dp = resources.displayMetrics.density
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        fun px(v: Int) = (v * dp).toInt()
+        fun col(id: Int) = getColor(id)
+        fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius * dp }
+        val tvr = TypedValue()
+        val hasRipple = theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tvr, true)
+        fun iconButton(glyph: Int, desc: String, onClick: () -> Unit): View {
+            val b = FrameLayout(this)
+            if (hasRipple) b.setBackgroundResource(tvr.resourceId)
+            b.contentDescription = desc
+            b.setOnClickListener { onClick() }
+            b.addView(Glyph(this, glyph, col(R.color.texto)), FrameLayout.LayoutParams(px(24), px(24), Gravity.CENTER))
+            return b
+        }
+
+        val page = LinearLayout(this)
+        page.orientation = LinearLayout.VERTICAL
+        page.setPadding(0, statusTop, 0, 0)
+
+        // barra: voltar, título, recarregar
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.addView(iconButton(Glyph.ARROW_LEFT, "Voltar") { showMain() }, LinearLayout.LayoutParams(px(44), px(44)))
+        val title = TextView(this)
+        title.text = "Escolher apps"
+        title.textSize = 20f
+        title.typeface = Typeface.DEFAULT_BOLD
+        title.setTextColor(col(R.color.texto))
+        val tlp = LinearLayout.LayoutParams(0, wrap, 1f)
+        tlp.leftMargin = px(8)
+        bar.addView(title, tlp)
+        bar.addView(iconButton(Glyph.REFRESH, "Recarregar") { loadRepoList() }, LinearLayout.LayoutParams(px(44), px(44)))
+        val barLp = LinearLayout.LayoutParams(match, px(44))
+        barLp.leftMargin = px(16); barLp.rightMargin = px(16)
+        page.addView(bar, barLp)
+
+        // busca
+        val sbox = LinearLayout(this)
+        sbox.orientation = LinearLayout.HORIZONTAL
+        sbox.gravity = Gravity.CENTER_VERTICAL
+        sbox.setPadding(px(14), 0, px(14), 0)
+        sbox.background = shape(col(R.color.superficie), 18)
+        sbox.addView(Glyph(this, Glyph.SEARCH, col(R.color.texto_2)), LinearLayout.LayoutParams(px(20), px(20)))
+        val edit = EditText(this)
+        edit.background = null
+        edit.hint = "Buscar repositório"
+        edit.setHintTextColor(col(R.color.texto_2))
+        edit.setTextColor(col(R.color.texto))
+        edit.textSize = 16f
+        edit.setSingleLine(true)
+        edit.setPadding(0, 0, 0, 0)
+        edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                pickerQuery = s?.toString().orEmpty()
+                pickerAdapter?.refresh()
+            }
+        })
+        val elp = LinearLayout.LayoutParams(0, match, 1f)
+        elp.leftMargin = px(10)
+        sbox.addView(edit, elp)
+        val slp = LinearLayout.LayoutParams(match, px(48))
+        slp.leftMargin = px(16); slp.rightMargin = px(16); slp.topMargin = px(12)
+        page.addView(sbox, slp)
+
+        // filtro por dono
+        val scroller = HorizontalScrollView(this)
+        scroller.isHorizontalScrollBarEnabled = false
+        scroller.overScrollMode = View.OVER_SCROLL_NEVER
+        val chips = LinearLayout(this)
+        chips.orientation = LinearLayout.HORIZONTAL
+        chips.gravity = Gravity.CENTER_VERTICAL
+        chips.setPadding(px(16), 0, px(8), 0)
+        scroller.addView(chips, FrameLayout.LayoutParams(wrap, match))
+        fun buildChips() {
+            chips.removeAllViews()
+            val owners: List<String?> = listOf<String?>(null) + OWNERS
+            for (o in owners) {
+                val sel = pickerOwner == o
+                val fg = if (sel) col(R.color.sobre_primaria_suave) else col(R.color.texto)
+                val c = LinearLayout(this)
+                c.orientation = LinearLayout.HORIZONTAL
+                c.gravity = Gravity.CENTER
+                c.setPadding(px(if (sel) 10 else 14), 0, px(14), 0)
+                val bg = shape(if (sel) col(R.color.primaria_suave) else col(R.color.superficie), 999)
+                if (!sel) bg.setStroke(px(1), col(R.color.contorno))
+                c.background = bg
+                if (sel) {
+                    val ilp = LinearLayout.LayoutParams(px(16), px(16))
+                    ilp.rightMargin = px(6)
+                    c.addView(Glyph(this, Glyph.CHECK, fg), ilp)
+                }
+                val label = TextView(this)
+                label.text = o ?: "Todos"
+                label.textSize = 13f
+                label.typeface = Typeface.DEFAULT_BOLD
+                label.setTextColor(fg)
+                c.addView(label)
+                c.isClickable = true
+                c.setOnClickListener {
+                    pickerOwner = o
+                    buildChips()
+                    pickerAdapter?.refresh()
+                }
+                val lp = LinearLayout.LayoutParams(wrap, px(34))
+                lp.rightMargin = px(8)
+                chips.addView(c, lp)
+            }
+        }
+        buildChips()
+        val clp = LinearLayout.LayoutParams(match, px(34))
+        clp.topMargin = px(12)
+        page.addView(scroller, clp)
+
+        // lista
+        val lv = ListView(this)
+        lv.divider = null
+        lv.selector = android.graphics.drawable.ColorDrawable(0)
+        lv.clipToPadding = false
+        lv.setPadding(0, px(4), 0, px(24))
+        val pa = PickerAdapter()
+        pickerAdapter = pa
+        lv.adapter = pa
+        page.addView(lv, LinearLayout.LayoutParams(match, 0, 1f))
+
+        setContentView(page)
+        if (pickerRepos.isEmpty()) loadRepoList() else pa.refresh()
     }
 
     // ---------- carregamento ----------
@@ -614,7 +842,8 @@ class MainActivity : Activity() {
                 .filter { r -> list.none { it.repo == r } }.sorted()
                 .map { AppEntry(it.substringAfter('/'), it) }
             val all = list + chosen
-            ui.post { apps.clear(); apps.addAll(all); releases.clear(); adapter.notifyDataSetChanged() }
+            val fixedSet = list.map { it.repo }.toSet()
+            ui.post { fixed = fixedSet; apps.clear(); apps.addAll(all); releases.clear(); adapter.notifyDataSetChanged() }
             all.forEach { app -> pool.execute { fetchRelease(app) } }
         }
     }
@@ -861,6 +1090,206 @@ class MainActivity : Activity() {
 
     private fun mbNum(bytes: Long) = String.format(Locale("pt", "BR"), "%.1f", bytes / 1048576.0)
     private fun mb(bytes: Long) = if (bytes > 0) mbNum(bytes) + " MB" else "APK"
+
+    private inner class PickerAdapter : BaseAdapter() {
+        private var items: List<PItem> = emptyList()
+        private val dp get() = resources.displayMetrics.density
+        private fun px(v: Int) = (v * dp).toInt()
+        private fun col(id: Int) = getColor(id)
+        private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+        fun refresh() {
+            build()
+            notifyDataSetChanged()
+        }
+
+        private fun build() {
+            val q = norm(pickerQuery.trim())
+            val own = pickerOwner
+            fun ok(r: String) = (own == null || r.startsWith("$own/")) && (q.isEmpty() || norm(r).contains(q))
+            val storeSet = apps.map { it.repo }.toSet()
+            val store = apps.map { it.repo }.filter { ok(it) }
+            val others = pickerRepos.filter { it !in storeSet && ok(it) }.sorted()
+            val out = ArrayList<PItem>()
+            fun group(title: String, list: List<String>) {
+                if (list.isEmpty()) return
+                out.add(PItem(0, title + " · " + list.size))
+                list.forEachIndexed { i, r ->
+                    val pos = if (list.size == 1) 0 else if (i == 0) 1 else if (i == list.size - 1) 3 else 2
+                    out.add(PItem(1, repo = r, pos = pos))
+                }
+            }
+            group("NA LOJA", store)
+            group("OUTROS REPOSITÓRIOS", others)
+            val err = pickerError
+            if (pickerLoading) out.add(PItem(3, "Carregando repositórios…"))
+            else if (err != null) out.add(PItem(3, "Não foi possível carregar: $err"))
+            else if (store.isEmpty() && others.isEmpty()) out.add(PItem(3, "Nenhum repositório encontrado"))
+            out.add(PItem(2))
+            items = out
+        }
+
+        override fun getCount() = items.size
+        override fun getItem(i: Int): Any? = null
+        override fun getItemId(i: Int) = i.toLong()
+        override fun getViewTypeCount() = 4
+        override fun getItemViewType(i: Int) = items[i].type
+
+        private fun tv(t: String, size: Float, color: Int, face: Typeface): TextView {
+            val v = TextView(this@MainActivity)
+            v.text = t; v.textSize = size; v.setTextColor(color); v.typeface = face
+            return v
+        }
+
+        private fun iconFor(repo: String): View {
+            val size = px(44)
+            val box = FrameLayout(this@MainActivity)
+            box.outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, 12 * dp) }
+            }
+            box.clipToOutline = true
+            val entry = apps.firstOrNull { it.repo == repo }
+            val real: Drawable? = try {
+                if (entry != null) packageManager.getApplicationIcon(pkgOf(entry).ifEmpty { "-" }) else null
+            } catch (e: Exception) { null }
+            val d = real ?: icons[repo]
+            if (d != null) {
+                val iv = ImageView(this@MainActivity)
+                iv.setImageDrawable(d)
+                iv.scaleType = ImageView.ScaleType.FIT_CENTER
+                box.addView(iv, FrameLayout.LayoutParams(-1, -1))
+            } else {
+                val name = repo.substringAfter('/')
+                val hue = ((name.hashCode() % 360) + 360) % 360
+                val bg = GradientDrawable()
+                bg.setColor(Color.HSVToColor(floatArrayOf(hue.toFloat(), 0.55f, 0.80f)))
+                bg.cornerRadius = 12 * dp
+                box.background = bg
+                val letter = tv(name.firstOrNull()?.uppercase() ?: "?", 18f, Color.WHITE, Typeface.DEFAULT_BOLD)
+                letter.gravity = Gravity.CENTER
+                box.addView(letter, FrameLayout.LayoutParams(-1, -1))
+            }
+            val lp = LinearLayout.LayoutParams(size, size)
+            lp.rightMargin = px(12)
+            box.layoutParams = lp
+            return box
+        }
+
+        private fun rowBackground(pos: Int): GradientDrawable {
+            val r = 20 * dp
+            val bg = GradientDrawable()
+            bg.setColor(col(R.color.superficie))
+            val top = if (pos == 0 || pos == 1) r else 0f
+            val bottom = if (pos == 0 || pos == 3) r else 0f
+            bg.cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+            return bg
+        }
+
+        override fun getView(i: Int, convert: View?, parent: ViewGroup): View {
+            val item = items[i]
+            return when (item.type) {
+                0 -> {
+                    val h = tv(item.text, 12f, col(R.color.texto_2), Typeface.DEFAULT_BOLD)
+                    h.letterSpacing = 0.08f
+                    h.setPadding(px(28), px(18), px(16), px(8))
+                    h
+                }
+                1 -> repoRow(item)
+                2 -> footer()
+                else -> {
+                    val m = tv(item.text, 14f, col(R.color.texto_2), medium)
+                    m.gravity = Gravity.CENTER
+                    m.setPadding(px(24), px(24), px(24), px(8))
+                    m
+                }
+            }
+        }
+
+        private fun footer(): View {
+            val b = LinearLayout(this@MainActivity)
+            b.orientation = LinearLayout.HORIZONTAL
+            b.gravity = Gravity.CENTER
+            val bg = GradientDrawable()
+            bg.setColor(0)
+            bg.cornerRadius = 16 * dp
+            bg.setStroke(px(2), col(R.color.primaria), 8 * dp, 5 * dp)
+            b.background = bg
+            b.isClickable = true
+            b.setOnClickListener { addRepoDialog() }
+            b.addView(Glyph(this@MainActivity, Glyph.PLUS, col(R.color.sobre_primaria_suave)), LinearLayout.LayoutParams(px(18), px(18)))
+            val t = tv("Adicionar repositório por endereço", 14f, col(R.color.sobre_primaria_suave), Typeface.DEFAULT_BOLD)
+            val tlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            tlp.leftMargin = px(8)
+            b.addView(t, tlp)
+            val w = FrameLayout(this@MainActivity)
+            w.setPadding(px(16), px(16), px(16), px(8))
+            w.addView(b, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(52)))
+            return w
+        }
+
+        private fun repoRow(item: PItem): View {
+            val repo = item.repo
+            val isFixed = repo in fixed
+            val on = repo in selectedSet()
+            val info = apkInfo(repo)
+            if (info == null && !isFixed) fetchRepoTag(repo)
+            val status = when {
+                isFixed -> "fixo (apps.json)"
+                info == null -> "verificando…"
+                info == "" -> "sem release com APK"
+                info == "?" -> "não foi possível verificar"
+                else -> "APK em $info"
+            }
+
+            val content = LinearLayout(this@MainActivity)
+            content.orientation = LinearLayout.HORIZONTAL
+            content.gravity = Gravity.CENTER_VERTICAL
+            content.setPadding(px(16), px(12), px(16), px(12))
+            content.addView(iconFor(repo))
+            val texts = LinearLayout(this@MainActivity)
+            texts.orientation = LinearLayout.VERTICAL
+            val name = tv(repo.substringAfter('/'), 16f, col(R.color.texto), Typeface.DEFAULT_BOLD)
+            name.maxLines = 1
+            name.ellipsize = android.text.TextUtils.TruncateAt.END
+            texts.addView(name)
+            val sub = tv(repo.substringBefore('/') + " · " + status, 13f, col(R.color.texto_2), medium)
+            sub.setPadding(0, px(1), 0, 0)
+            texts.addView(sub)
+            content.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val rlp = LinearLayout.LayoutParams(px(48), px(28))
+            rlp.leftMargin = px(12)
+            if (isFixed) {
+                val lock = FrameLayout(this@MainActivity)
+                lock.addView(Glyph(this@MainActivity, Glyph.LOCK, col(R.color.texto_2)), FrameLayout.LayoutParams(px(16), px(16), Gravity.CENTER))
+                content.addView(lock, rlp)
+            } else {
+                content.addView(SwitchView(this@MainActivity, on, col(R.color.primaria), col(R.color.trilho)), rlp)
+                content.isClickable = true
+                content.setOnClickListener {
+                    setSelected(repo, !on)
+                    refresh()
+                }
+            }
+
+            val box = LinearLayout(this@MainActivity)
+            box.orientation = LinearLayout.VERTICAL
+            box.background = rowBackground(item.pos)
+            box.addView(content)
+            if (item.pos == 1 || item.pos == 2) {
+                val div = View(this@MainActivity)
+                val c = col(R.color.contorno)
+                div.setBackgroundColor((c and 0x00FFFFFF) or (179 shl 24))
+                val dl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1))
+                dl.leftMargin = px(16); dl.rightMargin = px(16)
+                box.addView(div, dl)
+            }
+            val w = FrameLayout(this@MainActivity)
+            w.setPadding(px(16), 0, px(16), 0)
+            w.addView(box)
+            return w
+        }
+    }
+
 
     private inner class Adapter : BaseAdapter() {
         private var shown: List<AppEntry> = emptyList()
@@ -1274,6 +1703,8 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
         const val TRASH = 10
         const val ARROW_LEFT = 11
         const val SEARCH = 12
+        const val PLUS = 13
+        const val LOCK = 14
     }
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1309,6 +1740,16 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
             CLOSE -> {
                 path.moveTo(18f, 6f); path.lineTo(6f, 18f)
                 path.moveTo(6f, 6f); path.lineTo(18f, 18f)
+            }
+            PLUS -> {
+                path.moveTo(12f, 5f); path.lineTo(12f, 19f)
+                path.moveTo(5f, 12f); path.lineTo(19f, 12f)
+            }
+            LOCK -> {
+                path.addRoundRect(RectF(3f, 11f, 21f, 22f), 2f, 2f, Path.Direction.CW)
+                path.moveTo(7f, 11f); path.lineTo(7f, 7f)
+                path.arcTo(RectF(7f, 2f, 17f, 12f), 180f, 180f, false)
+                path.lineTo(17f, 11f)
             }
             SEARCH -> {
                 path.addCircle(11f, 11f, 8f, Path.Direction.CW)
@@ -1371,5 +1812,19 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
         canvas.drawLine(7.5f, 6.2f, 7.5f, 9.0f, mark)
         canvas.drawPoint(7.5f, 11.0f, mark)
         line.style = Paint.Style.STROKE
+    }
+}
+
+/** Interruptor 48 × 28 do DESIGN.md (só desenho; o toque é da linha). */
+private class SwitchView(ctx: Context, private val on: Boolean, private val trackOn: Int, private val trackOff: Int) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        paint.color = if (on) trackOn else trackOff
+        canvas.drawRoundRect(0f, 0f, w, h, h / 2f, h / 2f, paint)
+        paint.color = Color.WHITE
+        val cx = if (on) w - h / 2f else h / 2f
+        canvas.drawCircle(cx, h / 2f, h / 2f - h * 0.14f, paint)
     }
 }
