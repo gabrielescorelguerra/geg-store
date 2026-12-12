@@ -114,6 +114,9 @@ class MainActivity : Activity() {
     private var statusTop = 0
     private var inSettings = false
     private var inPicker = false
+    private var pickerList: ListView? = null
+    private var pickerBusy = false                              // interruptor animando (ignora toques)
+    private val repoTagFailAt = mutableMapOf<String, Long>()    // quando a consulta falhou (para tentar de novo)
     private val failStart = mutableMapOf<String, Long>()       // quando o download falhou (animação da barra)
     private var fixed: Set<String> = emptySet()                 // repos do apps.json (não dá para desmarcar)
     private var pickerRepos: List<String> = emptyList()
@@ -293,6 +296,7 @@ class MainActivity : Activity() {
                 clear.visibility = if (query.isEmpty()) View.INVISIBLE else View.VISIBLE
                 adapter.notifyDataSetChanged()
                 listView.setSelection(0)
+                animateListIn(listView, 0f, 0.6f)
             }
         })
         val boxLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH)
@@ -338,6 +342,15 @@ class MainActivity : Activity() {
             true
         }
         popup.show()
+    }
+
+    /** Entrada suave da lista depois de trocar filtro/busca/grupo: fade + deslocamento curto (≈180 ms). */
+    private fun animateListIn(v: View, distDp: Float, startAlpha: Float) {
+        val dp = resources.displayMetrics.density
+        v.animate().cancel()
+        v.alpha = startAlpha
+        v.translationY = distDp * dp
+        v.animate().alpha(1f).translationY(0f).setDuration(180L).start()
     }
 
     // ---------- expandir / recolher cartão (animado, no lugar) ----------
@@ -466,6 +479,7 @@ class MainActivity : Activity() {
                 filter = key
                 adapter.notifyDataSetChanged()
                 listView.setSelection(0)
+                animateListIn(listView, 10f, 0f)
             }
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (36 * dp).toInt())
             lp.rightMargin = (8 * dp).toInt()
@@ -475,8 +489,11 @@ class MainActivity : Activity() {
 
     private fun openSearch() {
         searching = true
-        barView.visibility = View.GONE
+        searchBox.animate().cancel(); barView.animate().cancel()
+        searchBox.alpha = 0f
         searchBox.visibility = View.VISIBLE
+        searchBox.animate().alpha(1f).setDuration(150L).start()
+        barView.animate().alpha(0f).setDuration(150L).withEndAction { if (searching) barView.visibility = View.GONE }.start()
         searchEdit.requestFocus()
         searchEdit.post {
             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
@@ -489,8 +506,11 @@ class MainActivity : Activity() {
         searchEdit.setText("")
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(searchEdit.windowToken, 0)
-        searchBox.visibility = View.GONE
+        searchBox.animate().cancel(); barView.animate().cancel()
+        barView.alpha = 0f
         barView.visibility = View.VISIBLE
+        barView.animate().alpha(1f).setDuration(150L).start()
+        searchBox.animate().alpha(0f).setDuration(150L).withEndAction { if (!searching) searchBox.visibility = View.GONE }.start()
     }
 
     /** Atualizar tudo: baixa e abre o instalador de um app por vez (a fila segue em onResume). */
@@ -719,6 +739,7 @@ class MainActivity : Activity() {
                 found
             } catch (e: Exception) { "?" }
             ui.post {
+                if (tag == "?") repoTagFailAt[repo] = SystemClock.uptimeMillis()
                 repoTag[repo] = tag
                 repoFetching.remove(repo)
                 pickerAdapter?.notifyDataSetChanged()
@@ -849,6 +870,7 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) {
                 pickerQuery = s?.toString().orEmpty()
                 pickerAdapter?.refresh()
+                pickerList?.let { animateListIn(it, 0f, 0.6f) }
             }
         })
         val elp = LinearLayout.LayoutParams(0, match, 1f)
@@ -896,6 +918,7 @@ class MainActivity : Activity() {
                     pickerOwner = o
                     buildChips()
                     pickerAdapter?.refresh()
+                    pickerList?.let { animateListIn(it, 10f, 0f) }
                 }
                 val lp = LinearLayout.LayoutParams(wrap, px(34))
                 lp.rightMargin = px(8)
@@ -915,6 +938,7 @@ class MainActivity : Activity() {
         lv.setPadding(0, px(4), 0, px(24))
         val pa = PickerAdapter()
         pickerAdapter = pa
+        pickerList = lv
         lv.adapter = pa
         page.addView(lv, LinearLayout.LayoutParams(match, 0, 1f))
 
@@ -1335,7 +1359,8 @@ class MainActivity : Activity() {
             val isFixed = repo in fixed
             val on = repo in selectedSet()
             val info = apkInfo(repo)
-            if (info == null && !isFixed) fetchRepoTag(repo)
+            val retryFailed = info == "?" && SystemClock.uptimeMillis() - (repoTagFailAt[repo] ?: 0L) > 30000L
+            if ((info == null || retryFailed) && !isFixed) fetchRepoTag(repo)
             val status = when {
                 isFixed -> "fixo (apps.json)"
                 info == null -> "verificando…"
@@ -1366,11 +1391,20 @@ class MainActivity : Activity() {
                 lock.addView(Glyph(this@MainActivity, Glyph.LOCK, col(R.color.texto_2)), FrameLayout.LayoutParams(px(16), px(16), Gravity.CENTER))
                 content.addView(lock, rlp)
             } else {
-                content.addView(SwitchView(this@MainActivity, on, col(R.color.primaria), col(R.color.trilho)), rlp)
+                val sw = SwitchView(this@MainActivity, on, col(R.color.primaria), col(R.color.trilho))
+                content.addView(sw, rlp)
                 content.isClickable = true
                 content.setOnClickListener {
-                    setSelected(repo, !on)
-                    refresh()
+                    if (pickerBusy) return@setOnClickListener
+                    pickerBusy = true
+                    val target = repo !in selectedSet()
+                    sw.animateTo(target)   // o knob desliza (150 ms) e só então a linha troca de grupo
+                    ui.postDelayed({
+                        pickerBusy = false
+                        setSelected(repo, target)
+                        refresh()
+                        pickerList?.let { animateListIn(it, 0f, 0.6f) }
+                    }, 170L)
                 }
             }
 
@@ -1985,16 +2019,28 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
     }
 }
 
-/** Interruptor 48 × 28 do DESIGN.md (só desenho; o toque é da linha). */
-private class SwitchView(ctx: Context, private val on: Boolean, private val trackOn: Int, private val trackOff: Int) : View(ctx) {
+/** Interruptor 48 × 28 do DESIGN.md: o knob desliza e a cor da trilha faz a transição (150 ms). O toque é da linha. */
+private class SwitchView(ctx: Context, on: Boolean, private val trackOn: Int, private val trackOff: Int) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var progress = if (on) 1f else 0f
+
+    fun animateTo(on: Boolean) {
+        val a = ValueAnimator.ofFloat(progress, if (on) 1f else 0f)
+        a.duration = 150L
+        a.addUpdateListener { anim ->
+            progress = anim.animatedValue as Float
+            invalidate()
+        }
+        a.start()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        paint.color = if (on) trackOn else trackOff
+        paint.color = ArgbEvaluator().evaluate(progress, trackOff, trackOn) as Int
         canvas.drawRoundRect(0f, 0f, w, h, h / 2f, h / 2f, paint)
         paint.color = Color.WHITE
-        val cx = if (on) w - h / 2f else h / 2f
+        val cx = h / 2f + (w - h) * progress
         canvas.drawCircle(cx, h / 2f, h / 2f - h * 0.14f, paint)
     }
 }
