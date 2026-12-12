@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="android:Theme.Material.Light.DarkActionBar">
-        <item name="android:colorPrimary">@color/bar</item>
-        <item name="android:colorPrimaryDark">@color/bar</item>
-        <item name="android:colorAccent">@color/accent</item>
-        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorPrimary">@color/cabecalho_fim</item>
+        <item name="android:colorPrimaryDark">@color/cabecalho_fim</item>
+        <item name="android:colorAccent">@color/primaria</item>
+        <item name="android:windowBackground">@color/fundo</item>
     </style>
 </resources>

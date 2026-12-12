@@ -7,7 +7,7 @@ Loja pessoal de APKs para Android. Lista apps cujas **GitHub Releases** têm um 
 - App Android em **Kotlin**, sem Compose e sem AppCompat: `Activity` + `ListView` com views montadas em código.
   Única dependência: `androidx.core` (FileProvider). minSdk 24, targetSdk/compileSdk 34.
 - Build: Gradle (AGP 8.5.2, Kotlin 1.9.24), JDK 17. Não há Gradle wrapper; o CI usa `gradle/actions/setup-gradle` com Gradle 8.9.
-- Tudo está em `app/src/main/java/com/geg/store/MainActivity.kt`. Cores e tema em `res/values*/` (há versão `-night`).
+- Tudo está em `app/src/main/java/com/geg/store/MainActivity.kt`. Cores e tema em `res/values*/` (há versão `-night`). As cores seguem os tokens do design "A · Laboratório" (`docs/DESIGN.md`): `fundo`, `superficie`, `texto`, `texto_2`, `primaria`, `erro`, etc. (hífen vira `_`). Redesign em andamento por fatias; a ordem e o estado estão no DESIGN.md.
 
 ## Como funciona
 - Lista de apps: `apps.json` na `main` (lido via raw.githubusercontent, com cópia embutida em `app/src/main/assets/apps.json` como fallback) **mais** os repos que o usuário marca em *Menu ⋮ → Escolher apps* (guardado em SharedPreferences).

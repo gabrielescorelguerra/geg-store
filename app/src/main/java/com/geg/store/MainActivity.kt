@@ -363,13 +363,13 @@ class MainActivity : Activity() {
             val pr = progress[app.repo]
 
             val (status, statusColor) = when {
-                pr != null -> (if (pr >= 0) "Baixando… $pr%" else "Preparando…") to col(R.color.accent)
-                errors[app.repo] != null -> errors[app.repo]!! to col(R.color.err)
-                !releases.containsKey(app.repo) -> "Carregando…" to col(R.color.text2)
-                st == "install" -> "Não instalado · ${rel?.tag}" to col(R.color.text2)
-                st == "update" -> "Nova versão ${rel?.tag} (instalada: $installed)" to col(R.color.accent)
-                st == "ok" -> "Atualizado · ${rel?.tag}" to col(R.color.ok)
-                else -> "Sem release" to col(R.color.text2)
+                pr != null -> (if (pr >= 0) "Baixando… $pr%" else "Preparando…") to col(R.color.primaria)
+                errors[app.repo] != null -> errors[app.repo]!! to col(R.color.erro)
+                !releases.containsKey(app.repo) -> "Carregando…" to col(R.color.texto_2)
+                st == "install" -> "Não instalado · ${rel?.tag}" to col(R.color.texto_2)
+                st == "update" -> "Nova versão ${rel?.tag} (instalada: $installed)" to col(R.color.primaria)
+                st == "ok" -> "Atualizado · ${rel?.tag}" to col(R.color.primaria)
+                else -> "Sem release" to col(R.color.texto_2)
             }
 
             val info = LinearLayout(this@MainActivity).apply {
@@ -378,7 +378,7 @@ class MainActivity : Activity() {
             }
             info.addView(TextView(this@MainActivity).apply {
                 text = app.name; textSize = 16f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(col(R.color.text)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(col(R.color.texto)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             })
             info.addView(TextView(this@MainActivity).apply {
                 text = status; textSize = 13f; setTextColor(statusColor); setPadding(0, px(2), 0, 0)
@@ -386,7 +386,7 @@ class MainActivity : Activity() {
             if (pr != null) {
                 info.addView(ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
                     isIndeterminate = pr < 0; max = 100; progress = pr.coerceAtLeast(0)
-                    progressTintList = android.content.res.ColorStateList.valueOf(col(R.color.accent))
+                    progressTintList = android.content.res.ColorStateList.valueOf(col(R.color.primaria))
                     layoutParams = LinearLayout.LayoutParams(-1, px(6)).also { it.topMargin = px(8) }
                 })
             }
@@ -397,8 +397,8 @@ class MainActivity : Activity() {
                 text = label; isAllCaps = false; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
                 stateListAnimator = null; minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
                 setPadding(px(18), 0, px(18), 0)
-                background = shape(if (enabled) col(R.color.accent) else col(R.color.btn_off), 20)
-                setTextColor(if (enabled) 0xFFFFFFFF.toInt() else col(R.color.btn_off_text))
+                background = shape(if (enabled) col(R.color.primaria) else col(R.color.primaria_suave), 20)
+                setTextColor(if (enabled) col(R.color.sobre_primaria) else col(R.color.sobre_primaria_suave))
                 isEnabled = enabled
                 if (enabled) setOnClickListener { download(app) }
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(40)).also { it.leftMargin = px(10) }
@@ -407,7 +407,7 @@ class MainActivity : Activity() {
             val card = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(px(14), px(14), px(14), px(14))
-                background = shape(col(R.color.card), 18); elevation = 2 * dp
+                background = shape(col(R.color.superficie), 18); elevation = 2 * dp
                 addView(iconView(app)); addView(info); addView(button)
             }
             return FrameLayout(this@MainActivity).apply {

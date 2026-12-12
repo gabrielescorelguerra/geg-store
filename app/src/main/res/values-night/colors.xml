@@ -1,13 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Design "A · Laboratório" (ver docs/DESIGN.md). Tema Escuro. -->
 <resources>
-    <color name="bar">#151A21</color>
-    <color name="bg">#0C0F14</color>
-    <color name="card">#171C24</color>
-    <color name="text">#E8ECF2</color>
-    <color name="text2">#9AA4B2</color>
-    <color name="accent">#4C9AFF</color>
-    <color name="ok">#3FB950</color>
-    <color name="err">#F97066</color>
-    <color name="btn_off">#262D38</color>
-    <color name="btn_off_text">#6F7A8A</color>
+    <color name="fundo">#0B110D</color>
+    <color name="superficie">#151E18</color>
+    <color name="superficie_2">#1B251E</color>
+    <color name="texto">#E7EFE8</color>
+    <color name="texto_2">#93A396</color>
+    <color name="primaria">#5BCB2E</color>
+    <color name="sobre_primaria">#06210A</color>
+    <color name="primaria_suave">#1C3A1D</color>
+    <color name="sobre_primaria_suave">#8EE06A</color>
+    <color name="erro">#FF7A6E</color>
+    <color name="erro_suave">#3A1C1A</color>
+    <color name="esqueleto">#212B24</color>
+    <color name="trilho">#26332A</color>
+    <color name="contorno">#26302A</color>
+    <color name="neutro_tonal">#243028</color>
+    <color name="cabecalho_inicio">#3F7F12</color>
+    <color name="cabecalho_fim">#05570E</color>
 </resources>
