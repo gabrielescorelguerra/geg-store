@@ -230,13 +230,14 @@ class MainActivity : Activity() {
         val top = if (sbId > 0) resources.getDimensionPixelSize(sbId) else (24 * dp).toInt()
         statusTop = top
         val barH = (44 * dp).toInt()
+        val barTop = top + (12 * dp).toInt()   // Figma: barra de status 36, barra do app em y = 48
 
         val root = FrameLayout(this)
 
-        // 1) gradiente: barra (44) + 20 + chips (36) + 24 de respiro + 40 que os cartões sobrepõem
+        // 1) gradiente: 12 + barra (44) + 20 + chips (36) + 24 de respiro + 40 que os cartões sobrepõem (212 no desenho)
         val header = HeaderView(this)
         headerView = header
-        headerBase = top + (164 * dp).toInt()
+        headerBase = top + (176 * dp).toInt()
         root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, headerBase))
 
         // 2) lista: começa logo abaixo da barra; os cartões ficam sobre o gradiente
@@ -271,20 +272,27 @@ class MainActivity : Activity() {
             }
         })
         val listLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        listLp.topMargin = top + (100 * dp).toInt()   // abaixo da barra e dos chips
+        listLp.topMargin = barTop + (100 * dp).toInt()   // abaixo da barra e dos chips (cartões em y = 172)
         root.addView(list, listLp)
 
         // 3) barra: título + menu ⋮
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
-        bar.setPadding((20 * dp).toInt(), top, (8 * dp).toInt(), 0)
+        bar.setPadding((16 * dp).toInt(), barTop, (8 * dp).toInt(), 0)
         val titleView = TextView(this)
         titleView.text = "GEG Store"
         titleView.textSize = 24f
         titleView.typeface = Fonts.extra
         titleView.setTextColor(Color.WHITE)
-        val logo = LogoView(this)
+        // logo = o próprio ícone do app (gradiente + padrão orgânico), raio 12, como no Figma
+        val logo = ImageView(this)
+        logo.setImageDrawable(try { packageManager.getApplicationIcon(packageName) } catch (e: Exception) { null })
+        logo.scaleType = ImageView.ScaleType.FIT_CENTER
+        logo.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, 12 * dp) }
+        }
+        logo.clipToOutline = true
         val logoLp = LinearLayout.LayoutParams((40 * dp).toInt(), (40 * dp).toInt())
         logoLp.rightMargin = (12 * dp).toInt()
         bar.addView(logo, logoLp)
@@ -315,8 +323,8 @@ class MainActivity : Activity() {
         searchBtn.contentDescription = "Buscar"
         searchBtn.setOnClickListener { openSearch() }
         searchBtn.addView(Glyph(this, Glyph.SEARCH, Color.WHITE), FrameLayout.LayoutParams((22 * dp).toInt(), (22 * dp).toInt(), Gravity.CENTER))
-        bar.addView(searchBtn, 1, LinearLayout.LayoutParams(barH, barH))
-        root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + barH))
+        bar.addView(searchBtn, 2, LinearLayout.LayoutParams(barH, barH))
+        root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barTop + barH))
         barView = bar
 
         // 4) campo de busca: ocupa o lugar da barra enquanto a busca está aberta
@@ -358,7 +366,7 @@ class MainActivity : Activity() {
             }
         })
         val boxLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH)
-        boxLp.topMargin = top
+        boxLp.topMargin = barTop
         boxLp.leftMargin = (16 * dp).toInt()
         boxLp.rightMargin = (16 * dp).toInt()
         root.addView(box, boxLp)
@@ -375,7 +383,7 @@ class MainActivity : Activity() {
         cr.setPadding((16 * dp).toInt(), 0, (8 * dp).toInt(), 0)
         scroller.addView(cr, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val chipsLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (36 * dp).toInt())
-        chipsLp.topMargin = top + barH + (20 * dp).toInt()
+        chipsLp.topMargin = barTop + barH + (20 * dp).toInt()
         root.addView(scroller, chipsLp)
         chipsRow = cr
         chipsScroller = scroller
@@ -648,21 +656,23 @@ class MainActivity : Activity() {
             val n = cnt[key] ?: 0
             if (key != "all" && n == 0) continue
             val sel = filter == key
-            val fg = if (sel) getColor(R.color.sobre_primaria_suave) else Color.WHITE
+            val fg = if (sel) 0xFF146C12.toInt() else Color.WHITE
             val c = LinearLayout(this)
             c.orientation = LinearLayout.HORIZONTAL
             c.gravity = Gravity.CENTER
             c.setPadding(((if (sel) 10 else 14) * dp).toInt(), 0, (14 * dp).toInt(), 0)
-            val chipColor = if (sel) getColor(R.color.primaria_suave) else 0x33FFFFFF
-            c.background = GradientDrawable().apply { setColor(chipColor); cornerRadius = 999 * dp }
+            c.background = GradientDrawable().apply {
+                cornerRadius = 999 * dp
+                if (sel) setColor(Color.WHITE) else { setColor(0x29FFFFFF); setStroke(dp.toInt().coerceAtLeast(1), 0x59FFFFFF) }
+            }
             if (sel) {
                 val ilp = LinearLayout.LayoutParams((16 * dp).toInt(), (16 * dp).toInt())
                 ilp.rightMargin = (6 * dp).toInt()
                 c.addView(Glyph(this, Glyph.CHECK, fg), ilp)
             }
             val label = TextView(this)
-            label.text = name + " " + n
-            label.textSize = 13f
+            label.text = name + "  " + n
+            label.textSize = 14f
             label.typeface = Fonts.bold
             label.setTextColor(fg)
             c.addView(label)
@@ -2260,7 +2270,7 @@ class MainActivity : Activity() {
                 }
             }
             val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            slp.topMargin = px(if (loading) 6 else 2)
+            slp.topMargin = px(if (loading) 6 else 4)
             info.addView(second, slp)
             if (pr != null) {
                 val frac = if (pr.pct >= 0) pr.pct / 100f else 0f
@@ -2295,7 +2305,14 @@ class MainActivity : Activity() {
             val card = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(px(14), px(14), px(14), px(14))
-                background = bg; elevation = if (isDark) 0f else 2 * dp
+                background = bg
+                if (!isDark) {
+                    elevation = 4 * dp
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        outlineAmbientShadowColor = 0x000D330D
+                        outlineSpotShadowColor = 0x660D330D
+                    }
+                }
                 addView(row)
             }
             var openDetails: View? = null
@@ -2821,41 +2838,3 @@ class HeaderView(context: Context) : View(context) {
     }
 }
 
-/** Logo do cabeçalho: quadrado verde de 40 dp (raio 12) com o frasco branco. */
-private class LogoView(context: Context) : View(context) {
-    private val dp = resources.displayMetrics.density
-    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.primaria) }
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.WHITE
-        alpha = 64
-        strokeWidth = 1f * dp
-    }
-    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = Color.WHITE
-        strokeWidth = 2f
-    }
-    private val path = Path()
-    private val rect = RectF()
-
-    override fun onDraw(canvas: Canvas) {
-        rect.set(0.5f * dp, 0.5f * dp, width - 0.5f * dp, height - 0.5f * dp)
-        canvas.drawRoundRect(rect, 12 * dp, 12 * dp, bg)
-        canvas.drawRoundRect(rect, 12 * dp, 12 * dp, ring)
-        // frasco (24 × 24, centralizado a 22 dp)
-        val s = 22f * dp / 24f
-        canvas.translate((width - 22f * dp) / 2f, (height - 22f * dp) / 2f)
-        canvas.scale(s, s)
-        path.reset()
-        path.moveTo(10f, 2f); path.lineTo(10f, 9.5f)
-        path.lineTo(4.7f, 20.5f); path.quadTo(4.2f, 22f, 5.8f, 22f)
-        path.lineTo(18.2f, 22f); path.quadTo(19.8f, 22f, 19.3f, 20.5f)
-        path.lineTo(14f, 9.5f); path.lineTo(14f, 2f)
-        path.moveTo(8.5f, 2f); path.lineTo(15.5f, 2f)
-        path.moveTo(7f, 16f); path.lineTo(17f, 16f)
-        canvas.drawPath(path, line)
-    }
-}
