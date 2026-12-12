@@ -99,6 +99,24 @@ class CardRefs(
     val build: () -> View, var details: View?
 )
 
+/** Fontes do design (assets/fonts); se falhar, cai nas do sistema com o mesmo peso. */
+object Fonts {
+    var medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    var bold: Typeface = Typeface.DEFAULT_BOLD
+    var extra: Typeface = Typeface.DEFAULT_BOLD
+    var mono: Typeface = Typeface.MONOSPACE
+    private var ready = false
+
+    fun init(assets: android.content.res.AssetManager) {
+        if (ready) return
+        ready = true
+        try { medium = Typeface.createFromAsset(assets, "fonts/PlusJakartaSans-Medium.ttf") } catch (e: Exception) {}
+        try { bold = Typeface.createFromAsset(assets, "fonts/PlusJakartaSans-Bold.ttf") } catch (e: Exception) {}
+        try { extra = Typeface.createFromAsset(assets, "fonts/PlusJakartaSans-ExtraBold.ttf") } catch (e: Exception) {}
+        try { mono = Typeface.createFromAsset(assets, "fonts/JetBrainsMono-Medium.ttf") } catch (e: Exception) {}
+    }
+}
+
 /** Progresso de download: pct -1 = ainda sem tamanho conhecido. */
 data class Prog(val pct: Int, val done: Long, val total: Long)
 
@@ -192,6 +210,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Fonts.init(assets)
         title = "GEG Store"
         adapter = Adapter()
         val dp = resources.displayMetrics.density
@@ -251,7 +270,7 @@ class MainActivity : Activity() {
         val titleView = TextView(this)
         titleView.text = "GEG Store"
         titleView.textSize = 24f
-        titleView.typeface = Typeface.DEFAULT_BOLD
+        titleView.typeface = Fonts.extra
         titleView.setTextColor(Color.WHITE)
         val logo = LogoView(this)
         val logoLp = LinearLayout.LayoutParams((40 * dp).toInt(), (40 * dp).toInt())
@@ -523,7 +542,7 @@ class MainActivity : Activity() {
             val label = TextView(this)
             label.text = name + " " + n
             label.textSize = 13f
-            label.typeface = Typeface.DEFAULT_BOLD
+            label.typeface = Fonts.bold
             label.setTextColor(fg)
             c.addView(label)
             c.isClickable = true
@@ -599,7 +618,7 @@ class MainActivity : Activity() {
         val dp = resources.displayMetrics.density
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
-        val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val medium = Fonts.medium
         fun px(v: Int) = (v * dp).toInt()
         fun col(id: Int) = getColor(id)
         fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius * dp }
@@ -609,7 +628,7 @@ class MainActivity : Activity() {
             return v
         }
         fun section(t: String, first: Boolean): TextView {
-            val v = tv(t.uppercase(), 12f, col(R.color.texto_2), Typeface.DEFAULT_BOLD)
+            val v = tv(t.uppercase(), 12f, col(R.color.texto_2), Fonts.bold)
             v.letterSpacing = 0.08f
             val lp = LinearLayout.LayoutParams(match, wrap)
             lp.topMargin = px(if (first) 12 else 22); lp.bottomMargin = px(8); lp.leftMargin = px(12)
@@ -633,7 +652,7 @@ class MainActivity : Activity() {
             return r
         }
         fun pill(label: String, onClick: () -> Unit): View {
-            val v = tv(label, 13f, col(R.color.sobre_primaria_suave), Typeface.DEFAULT_BOLD)
+            val v = tv(label, 13f, col(R.color.sobre_primaria_suave), Fonts.bold)
             v.gravity = Gravity.CENTER
             v.setPadding(px(14), px(7), px(14), px(7))
             v.background = RippleDrawable(
@@ -659,7 +678,7 @@ class MainActivity : Activity() {
             val r = row()
             val left = LinearLayout(this)
             left.orientation = LinearLayout.VERTICAL
-            left.addView(tv(title, 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+            left.addView(tv(title, 16f, col(R.color.texto), Fonts.bold))
             if (sub != null) {
                 val s2 = tv(sub, 13f, col(R.color.texto_2), medium)
                 s2.setPadding(0, px(2), 0, 0)
@@ -700,7 +719,7 @@ class MainActivity : Activity() {
         bar.addView(backBox, LinearLayout.LayoutParams(px(44), px(44)))
         val titleLp = LinearLayout.LayoutParams(wrap, wrap)
         titleLp.leftMargin = px(8)
-        bar.addView(tv("Ajustes", 20f, col(R.color.texto), Typeface.DEFAULT_BOLD), titleLp)
+        bar.addView(tv("Ajustes", 20f, col(R.color.texto), Fonts.bold), titleLp)
         page.addView(bar, LinearLayout.LayoutParams(match, px(44)))
 
         // GitHub · token
@@ -709,7 +728,7 @@ class MainActivity : Activity() {
         val tokenRow = row()
         val left = LinearLayout(this)
         left.orientation = LinearLayout.VERTICAL
-        left.addView(tv("Token de acesso", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        left.addView(tv("Token de acesso", 16f, col(R.color.texto), Fonts.bold))
         val tokenText = if (token.isEmpty()) "Não configurado · só para repos privados"
             else "Configurado · termina em …" + token.takeLast(4)
         val sub = tv(tokenText, 13f, col(R.color.texto_2), medium)
@@ -735,7 +754,7 @@ class MainActivity : Activity() {
         val rateRow = LinearLayout(this)
         rateRow.orientation = LinearLayout.VERTICAL
         rateRow.setPadding(px(16), px(12), px(16), px(16))
-        rateRow.addView(tv("Limite da API", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        rateRow.addView(tv("Limite da API", 16f, col(R.color.texto), Fonts.bold))
         val rateSub = tv("Consultando…", 13f, col(R.color.texto_2), medium)
         rateSub.setPadding(0, px(2), 0, 0)
         rateRow.addView(rateSub)
@@ -772,7 +791,7 @@ class MainActivity : Activity() {
         page.addView(section("Aparência", false))
         val look = group()
         val themeRow = row()
-        themeRow.addView(tv("Tema", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD), LinearLayout.LayoutParams(0, wrap, 1f))
+        themeRow.addView(tv("Tema", 16f, col(R.color.texto), Fonts.bold), LinearLayout.LayoutParams(0, wrap, 1f))
         val seg = LinearLayout(this)
         seg.orientation = LinearLayout.HORIZONTAL
         seg.background = shape(col(R.color.superficie_2), 999)
@@ -780,7 +799,7 @@ class MainActivity : Activity() {
         val current = prefs.getString("theme", "system")
         for ((key, name) in listOf("system" to "Sistema", "light" to "Claro", "dark" to "Escuro")) {
             val sel = current == key
-            val o = tv(name, 13f, if (sel) col(R.color.sobre_primaria) else col(R.color.texto), if (sel) Typeface.DEFAULT_BOLD else medium)
+            val o = tv(name, 13f, if (sel) col(R.color.sobre_primaria) else col(R.color.texto), if (sel) Fonts.bold else medium)
             o.gravity = Gravity.CENTER
             o.setPadding(px(14), px(7), px(14), px(7))
             if (sel) o.background = shape(col(R.color.primaria), 999)
@@ -815,7 +834,7 @@ class MainActivity : Activity() {
         val storeRow = row()
         val storeLeft = LinearLayout(this)
         storeLeft.orientation = LinearLayout.VERTICAL
-        storeLeft.addView(tv("APKs baixados", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        storeLeft.addView(tv("APKs baixados", 16f, col(R.color.texto), Fonts.bold))
         val storeText = if (files.isEmpty()) "nenhum arquivo"
             else files.size.toString() + (if (files.size == 1) " arquivo" else " arquivos") + " · " + mb(bytes)
         val storeSub = tv(storeText, 13f, col(R.color.texto_2), medium)
@@ -851,7 +870,7 @@ class MainActivity : Activity() {
         aboutRow.addView(ico, icoLp)
         val aboutLeft = LinearLayout(this)
         aboutLeft.orientation = LinearLayout.VERTICAL
-        aboutLeft.addView(tv("GEG Store " + verName, 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        aboutLeft.addView(tv("GEG Store " + verName, 16f, col(R.color.texto), Fonts.bold))
         val aboutSub = tv("geg-labs/geg-store", 13f, col(R.color.texto_2), medium)
         aboutSub.setPadding(0, px(2), 0, 0)
         aboutLeft.addView(aboutSub)
@@ -864,7 +883,7 @@ class MainActivity : Activity() {
         listRow.setOnClickListener { pickApps() }
         val listLeft = LinearLayout(this)
         listLeft.orientation = LinearLayout.VERTICAL
-        listLeft.addView(tv("Lista de apps", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        listLeft.addView(tv("Lista de apps", 16f, col(R.color.texto), Fonts.bold))
         val listSub = tv("apps.json (main) · " + fixed.size + " fixos + " + selectedSet().size + " escolhidos", 13f, col(R.color.texto_2), medium)
         listSub.setPadding(0, px(2), 0, 0)
         listLeft.addView(listSub)
@@ -1047,7 +1066,7 @@ class MainActivity : Activity() {
         val title = TextView(this)
         title.text = "Escolher apps"
         title.textSize = 20f
-        title.typeface = Typeface.DEFAULT_BOLD
+        title.typeface = Fonts.bold
         title.setTextColor(col(R.color.texto))
         val tlp = LinearLayout.LayoutParams(0, wrap, 1f)
         tlp.leftMargin = px(8)
@@ -1118,7 +1137,7 @@ class MainActivity : Activity() {
                 val label = TextView(this)
                 label.text = o ?: "Todos"
                 label.textSize = 13f
-                label.typeface = Typeface.DEFAULT_BOLD
+                label.typeface = Fonts.bold
                 label.setTextColor(fg)
                 c.addView(label)
                 c.isClickable = true
@@ -1550,7 +1569,7 @@ class MainActivity : Activity() {
         private val dp get() = resources.displayMetrics.density
         private fun px(v: Int) = (v * dp).toInt()
         private fun col(id: Int) = getColor(id)
-        private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        private val medium: Typeface = Fonts.medium
 
         fun refresh() {
             build()
@@ -1619,7 +1638,7 @@ class MainActivity : Activity() {
                 bg.setColor(Color.HSVToColor(floatArrayOf(hue.toFloat(), 0.55f, 0.80f)))
                 bg.cornerRadius = 12 * dp
                 box.background = bg
-                val letter = tv(name.firstOrNull()?.uppercase() ?: "?", 18f, Color.WHITE, Typeface.DEFAULT_BOLD)
+                val letter = tv(name.firstOrNull()?.uppercase() ?: "?", 18f, Color.WHITE, Fonts.bold)
                 letter.gravity = Gravity.CENTER
                 box.addView(letter, FrameLayout.LayoutParams(-1, -1))
             }
@@ -1643,7 +1662,7 @@ class MainActivity : Activity() {
             val item = items[i]
             return when (item.type) {
                 0 -> {
-                    val h = tv(item.text, 12f, col(R.color.texto_2), Typeface.DEFAULT_BOLD)
+                    val h = tv(item.text, 12f, col(R.color.texto_2), Fonts.bold)
                     h.letterSpacing = 0.08f
                     h.setPadding(px(28), px(18), px(16), px(8))
                     h
@@ -1671,7 +1690,7 @@ class MainActivity : Activity() {
             b.isClickable = true
             b.setOnClickListener { addRepoDialog() }
             b.addView(Glyph(this@MainActivity, Glyph.PLUS, col(R.color.sobre_primaria_suave)), LinearLayout.LayoutParams(px(18), px(18)))
-            val t = tv("Adicionar repositório por endereço", 14f, col(R.color.sobre_primaria_suave), Typeface.DEFAULT_BOLD)
+            val t = tv("Adicionar repositório por endereço", 14f, col(R.color.sobre_primaria_suave), Fonts.bold)
             val tlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             tlp.leftMargin = px(8)
             b.addView(t, tlp)
@@ -1703,7 +1722,7 @@ class MainActivity : Activity() {
             content.addView(iconFor(repo))
             val texts = LinearLayout(this@MainActivity)
             texts.orientation = LinearLayout.VERTICAL
-            val name = tv(repo.substringAfter('/'), 16f, col(R.color.texto), Typeface.DEFAULT_BOLD)
+            val name = tv(repo.substringAfter('/'), 16f, col(R.color.texto), Fonts.bold)
             name.maxLines = 1
             name.ellipsize = android.text.TextUtils.TruncateAt.END
             texts.addView(name)
@@ -1789,7 +1808,7 @@ class MainActivity : Activity() {
         private fun px(v: Int) = (v * dp).toInt()
         private fun col(id: Int) = getColor(id)
         private fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius * dp }
-        private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        private val medium: Typeface = Fonts.medium
 
         /** [lines] = 0 → sem limite de linhas. */
         private fun text(t: String, size: Float, color: Int, face: Typeface, lines: Int = 1): TextView {
@@ -1845,7 +1864,7 @@ class MainActivity : Activity() {
             head.addView(Glyph(this@MainActivity, Glyph.WARN, col(R.color.erro), col(R.color.erro_suave)), LinearLayout.LayoutParams(px(14), px(14)))
             val hl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             hl.leftMargin = px(6)
-            head.addView(text("Último erro", 12f, col(R.color.erro), Typeface.DEFAULT_BOLD), hl)
+            head.addView(text("Último erro", 12f, col(R.color.erro), Fonts.bold), hl)
             b.addView(head)
             val ml = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             ml.topMargin = px(6)
@@ -1858,7 +1877,7 @@ class MainActivity : Activity() {
             if (meta != null) {
                 val ul = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 ul.topMargin = px(4)
-                b.addView(text(meta.url.removePrefix("https://"), 12f, col(R.color.texto_2), Typeface.MONOSPACE, 0), ul)
+                b.addView(text(meta.url.removePrefix("https://"), 12f, col(R.color.texto_2), Fonts.mono, 0), ul)
                 val whenLine = errWhen(meta.at) + " · " + meta.tries + (if (meta.tries == 1) " tentativa" else " tentativas")
                 val wl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 wl.topMargin = px(4)
@@ -1909,7 +1928,7 @@ class MainActivity : Activity() {
                 row.orientation = LinearLayout.HORIZONTAL
                 row.setPadding(0, px(8), 0, px(8))
                 row.addView(text(label, 12f, col(R.color.texto_2), medium), LinearLayout.LayoutParams(px(104), wrap))
-                row.addView(text(value, 12f, col(R.color.texto), Typeface.MONOSPACE, 0), LinearLayout.LayoutParams(0, wrap, 1f))
+                row.addView(text(value, 12f, col(R.color.texto), Fonts.mono, 0), LinearLayout.LayoutParams(0, wrap, 1f))
                 val rl = LinearLayout.LayoutParams(match, wrap)
                 if (idx == 0) rl.topMargin = px(4)
                 box.addView(row, rl)
@@ -1975,7 +1994,7 @@ class MainActivity : Activity() {
                 box.background = shape(Color.HSVToColor(floatArrayOf(hue.toFloat(), 0.55f, 0.80f)), 14)
                 box.addView(TextView(this@MainActivity).apply {
                     text = app.name.firstOrNull()?.uppercase() ?: "?"
-                    textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                    textSize = 22f; typeface = Fonts.bold; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                 }, FrameLayout.LayoutParams(-1, -1))
             }
             return box
@@ -1999,7 +2018,7 @@ class MainActivity : Activity() {
             }
             if (glyph >= 0) {
                 b.addView(Glyph(this@MainActivity, glyph, fg), LinearLayout.LayoutParams(px(16), px(16)))
-                val t = text(label, 14f, fg, Typeface.DEFAULT_BOLD)
+                val t = text(label, 14f, fg, Fonts.bold)
                 val tlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 tlp.leftMargin = px(6)
                 b.addView(t, tlp)
@@ -2017,7 +2036,7 @@ class MainActivity : Activity() {
             row.setPadding(px(16), px(12), px(12), px(12))
             row.background = shape(col(R.color.primaria_suave), 20)
             val label = if (n == 1) "1 atualização disponível" else n.toString() + " atualizações disponíveis"
-            row.addView(text(label, 15f, col(R.color.sobre_primaria_suave), Typeface.DEFAULT_BOLD, 2), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(text(label, 15f, col(R.color.sobre_primaria_suave), Fonts.bold, 2), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val b = actionButton("Atualizar tudo", Glyph.UPLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { updateAll() }
             val blp = LinearLayout.LayoutParams(px(147), px(36))
             blp.leftMargin = px(10)
@@ -2035,7 +2054,7 @@ class MainActivity : Activity() {
             box.gravity = Gravity.CENTER_HORIZONTAL
             box.setPadding(px(24), px(40), px(24), px(24))
             val title = if (query.isBlank()) "Nenhum app" else "Nenhum app para “" + query.trim() + "”"
-            box.addView(text(title, 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+            box.addView(text(title, 16f, col(R.color.texto), Fonts.bold))
             val sub = text("Procure outros repositórios em Escolher apps.", 13f, col(R.color.texto_2), medium, 0)
             sub.gravity = Gravity.CENTER
             sub.setPadding(0, px(4), 0, 0)
@@ -2062,7 +2081,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            info.addView(text(app.name, 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+            info.addView(text(app.name, 16f, col(R.color.texto), Fonts.bold))
 
             val second = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
