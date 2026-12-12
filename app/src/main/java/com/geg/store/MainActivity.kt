@@ -2,6 +2,8 @@ package com.geg.store
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -53,7 +55,13 @@ import java.util.concurrent.Executors
 data class AppEntry(val name: String, val repo: String, val pkg: String = "", val icon: String = "")
 
 /** Última release do GitHub que contém um .apk. */
-data class Release(val tag: String, val publicUrl: String, val apiUrl: String, val size: Long)
+data class Release(
+    val tag: String, val publicUrl: String, val apiUrl: String, val size: Long,
+    val fileName: String = "", val published: String = "", val notes: String = "", val pageUrl: String = ""
+)
+
+/** Contexto do último erro de um app (mostrado no cartão expandido). */
+data class ErrMeta(val url: String, val tech: String, val at: Long, val tries: Int)
 
 /** Progresso de download: pct -1 = ainda sem tamanho conhecido. */
 data class Prog(val pct: Int, val done: Long, val total: Long)
@@ -74,6 +82,8 @@ class MainActivity : Activity() {
     private val apps = mutableListOf<AppEntry>()
     private val releases = mutableMapOf<String, Release?>()   // chave = package
     private val errors = mutableMapOf<String, String>()
+    private val errMeta = mutableMapOf<String, ErrMeta>()
+    private var expanded: String? = null                      // repo do cartão aberto (um por vez)
     private val icons = mutableMapOf<String, Drawable>()      // ícones baixados do repo
     private val iconTried = mutableSetOf<String>()
     private val progress = mutableMapOf<String, Prog>()
@@ -225,7 +235,7 @@ class MainActivity : Activity() {
     // ---------- carregamento ----------
 
     private fun reload() {
-        errors.clear()
+        errors.clear(); errMeta.clear()
         pool.execute {
             val list = try {
                 parseApps(httpText(APPS_URL, null))
@@ -260,7 +270,10 @@ class MainActivity : Activity() {
                 for (j in 0 until assets.length()) {
                     val a: JSONObject = assets.getJSONObject(j)
                     if (a.getString("name").endsWith(".apk")) {
-                        found = Release(r.getString("tag_name"), a.getString("browser_download_url"), a.getString("url"), a.optLong("size"))
+                        found = Release(
+                            r.getString("tag_name"), a.getString("browser_download_url"), a.getString("url"), a.optLong("size"),
+                            a.optString("name"), r.optString("published_at"), r.optString("body"), r.optString("html_url")
+                        )
                         break
                     }
                 }
@@ -269,11 +282,13 @@ class MainActivity : Activity() {
             ui.post {
                 releases[app.repo] = found
                 loadRemoteIcon(app)
-                if (found == null) errors[app.repo] = "Release sem APK"
+                if (found == null) fail(app.repo, "Release sem APK", "https://github.com/${app.repo}/releases", "Nenhum asset .apk nas releases")
                 adapter.notifyDataSetChanged()
             }
         } catch (e: Exception) {
-            ui.post { errors[app.repo] = describe(e); adapter.notifyDataSetChanged() }
+            val msg = describe(e)
+            val tech = "${e.javaClass.simpleName}: ${e.message}"
+            ui.post { fail(app.repo, msg, "https://api.github.com/repos/${app.repo}/releases", tech); adapter.notifyDataSetChanged() }
         }
     }
 
@@ -282,6 +297,56 @@ class MainActivity : Activity() {
         if (releases[app.repo] != null) { download(app); return }
         errors.remove(app.repo); releases.remove(app.repo); adapter.notifyDataSetChanged()
         pool.execute { fetchRelease(app) }
+    }
+
+    private fun fail(repo: String, msg: String, url: String, tech: String) {
+        errors[repo] = msg
+        errMeta[repo] = ErrMeta(url, tech, System.currentTimeMillis(), (errMeta[repo]?.tries ?: 0) + 1)
+    }
+
+    private fun openUrl(url: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        catch (e: Exception) { Toast.makeText(this, "Não foi possível abrir o link", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun copyText(label: String, text: String, done: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, done, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun uninstall(app: AppEntry) {
+        val pkg = pkgOf(app)
+        if (pkg.isNotEmpty()) startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")))
+    }
+
+    private fun parseIso(s: String): Long = try {
+        val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        f.parse(s)?.time ?: 0L
+    } catch (e: Exception) { 0L }
+
+    private fun fmtDate(ms: Long, pattern: String): String =
+        java.text.SimpleDateFormat(pattern, Locale("pt", "BR")).format(java.util.Date(ms)).replace(".", "")
+
+    private fun ago(ms: Long): String {
+        val min = (System.currentTimeMillis() - ms) / 60000
+        val day = min / (60 * 24)
+        return when {
+            min < 1 -> "agora"
+            min < 60 -> "há $min min"
+            day < 1 -> "há ${min / 60} h"
+            day < 30 -> "há $day ${if (day == 1L) "dia" else "dias"}"
+            day < 365 -> "há ${day / 30} ${if (day / 30 == 1L) "mês" else "meses"}"
+            else -> "há ${day / 365} ${if (day / 365 == 1L) "ano" else "anos"}"
+        }
+    }
+
+    /** "Hoje, 14:40" ou "10 dez, 14:40". */
+    private fun errWhen(ms: Long): String {
+        val day = java.text.SimpleDateFormat("yyyyMMdd", Locale.US)
+        val today = day.format(java.util.Date()) == day.format(java.util.Date(ms))
+        return if (today) "Hoje, " + fmtDate(ms, "HH:mm") else fmtDate(ms, "d MMM, HH:mm")
     }
 
     /** Mensagem curta para o usuário (catálogo do DESIGN.md). */
@@ -385,12 +450,13 @@ class MainActivity : Activity() {
                 }
                 val pkgInfo = packageManager.getPackageArchiveInfo(out.path, 0) ?: throw RuntimeException("APK inválido")
                 prefs.edit().putString("pkg_${app.repo}", pkgInfo.packageName).apply()
-                ui.post { progress.remove(app.repo); adapter.notifyDataSetChanged(); install(app, rel, out) }
+                ui.post { progress.remove(app.repo); errMeta.remove(app.repo); adapter.notifyDataSetChanged(); install(app, rel, out) }
             } catch (e: Canceled) {
                 ui.post { progress.remove(app.repo); canceled.remove(app.repo); adapter.notifyDataSetChanged() }
             } catch (e: Exception) {
                 val msg = describe(e, last)
-                ui.post { progress.remove(app.repo); errors[app.repo] = msg; adapter.notifyDataSetChanged() }
+                val tech = "${e.javaClass.simpleName}: ${e.message}"
+                ui.post { progress.remove(app.repo); fail(app.repo, msg, rel.publicUrl, tech); adapter.notifyDataSetChanged() }
             }
         }
     }
@@ -439,11 +505,158 @@ class MainActivity : Activity() {
         private fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius * dp }
         private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
-        private fun text(t: String, size: Float, color: Int, face: Typeface): TextView {
+        /** [lines] = 0 → sem limite de linhas. */
+        private fun text(t: String, size: Float, color: Int, face: Typeface, lines: Int = 1): TextView {
             val v = TextView(this@MainActivity)
             v.text = t; v.textSize = size; v.setTextColor(color); v.typeface = face
-            v.maxLines = 1; v.ellipsize = android.text.TextUtils.TruncateAt.END
+            if (lines > 0) { v.maxLines = lines; v.ellipsize = android.text.TextUtils.TruncateAt.END }
             return v
+        }
+
+        private fun lineColor(alpha: Int): Int = (col(R.color.contorno) and 0x00FFFFFF) or (alpha shl 24)
+
+        private fun divider(alpha: Int): View {
+            val v = View(this@MainActivity)
+            v.setBackgroundColor(lineColor(alpha))
+            return v
+        }
+
+        /** Chip tonal (sem borda) dos detalhes. */
+        private fun chip(label: String, glyph: Int, bg: Int, fg: Int, onClick: () -> Unit): View {
+            val c = LinearLayout(this@MainActivity)
+            c.orientation = LinearLayout.HORIZONTAL
+            c.gravity = Gravity.CENTER
+            c.setPadding(px(10), 0, px(12), 0)
+            c.background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x33808080), shape(bg, 999), shape(Color.BLACK, 999))
+            c.isClickable = true
+            c.setOnClickListener { onClick() }
+            c.addView(Glyph(this@MainActivity, glyph, fg), LinearLayout.LayoutParams(px(14), px(14)))
+            val tlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            tlp.leftMargin = px(6)
+            c.addView(text(label, 12f, fg, medium), tlp)
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(30))
+            lp.rightMargin = px(8)
+            c.layoutParams = lp
+            return c
+        }
+
+        private fun chipRow(vararg chips: View): LinearLayout {
+            val row = LinearLayout(this@MainActivity)
+            row.orientation = LinearLayout.HORIZONTAL
+            chips.forEach { row.addView(it) }
+            return row
+        }
+
+        /** Bloco "Último erro" (fundo erro_suave, raio 14, padding 12). */
+        private fun errorBlock(app: AppEntry, msg: String, meta: ErrMeta?): View {
+            val b = LinearLayout(this@MainActivity)
+            b.orientation = LinearLayout.VERTICAL
+            b.background = shape(col(R.color.erro_suave), 14)
+            b.setPadding(px(12), px(12), px(12), px(12))
+            val head = LinearLayout(this@MainActivity)
+            head.orientation = LinearLayout.HORIZONTAL
+            head.gravity = Gravity.CENTER_VERTICAL
+            head.addView(Glyph(this@MainActivity, Glyph.WARN, col(R.color.erro), col(R.color.erro_suave)), LinearLayout.LayoutParams(px(14), px(14)))
+            val hl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            hl.leftMargin = px(6)
+            head.addView(text("Último erro", 12f, col(R.color.erro), Typeface.DEFAULT_BOLD), hl)
+            b.addView(head)
+            val ml = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            ml.topMargin = px(6)
+            b.addView(text(msg, 14f, col(R.color.texto), medium, 0), ml)
+            if (meta != null) {
+                val ul = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                ul.topMargin = px(4)
+                b.addView(text(meta.url.removePrefix("https://"), 12f, col(R.color.texto_2), Typeface.MONOSPACE, 0), ul)
+                val whenLine = errWhen(meta.at) + " · " + meta.tries + (if (meta.tries == 1) " tentativa" else " tentativas")
+                val wl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                wl.topMargin = px(4)
+                b.addView(text(whenLine, 12f, col(R.color.texto_2), medium, 0), wl)
+                val cl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(30))
+                cl.topMargin = px(8)
+                val copy = chip("Copiar erro", Glyph.COPY, col(R.color.superficie), col(R.color.erro)) {
+                    copyText("erro", msg + "\n" + meta.tech + "\n" + meta.url + "\n" + errWhen(meta.at), "Erro copiado")
+                }
+                copy.layoutParams = cl
+                b.addView(copy)
+            }
+            return b
+        }
+
+        /** Detalhes de dev que aparecem abaixo do divisor quando o cartão está aberto. */
+        private fun detailsView(app: AppEntry, rel: Release?, err: String?): View {
+            val box = LinearLayout(this@MainActivity)
+            box.orientation = LinearLayout.VERTICAL
+            val match = ViewGroup.LayoutParams.MATCH_PARENT
+            val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+            val dl = LinearLayout.LayoutParams(match, px(1))
+            dl.topMargin = px(14)
+            box.addView(divider(255), dl)
+
+            if (err != null) {
+                val el = LinearLayout.LayoutParams(match, wrap)
+                el.topMargin = px(12)
+                box.addView(errorBlock(app, err, errMeta[app.repo]), el)
+            }
+
+            val info = installedInfo(pkgOf(app))
+            val instTag = info?.versionName.orEmpty().ifEmpty { prefs.getString("tag_${app.repo}", null).orEmpty() }
+            val installedText = if (info == null) "não instalada" else instTag.ifEmpty { "?" } + " · " + ago(info.lastUpdateTime)
+            val pub = rel?.let { parseIso(it.published) } ?: 0L
+            val releaseText = if (rel == null) "—" else rel.tag + (if (pub > 0) " · " + fmtDate(pub, "d MMM yyyy, HH:mm") else "")
+            val fileText = if (rel == null) "—" else rel.fileName.ifEmpty { "app.apk" } + " · " + mb(rel.size)
+            val rows = listOf(
+                "Repositório" to app.repo,
+                "Pacote" to pkgOf(app).ifEmpty { "—" },
+                "Instalada" to installedText,
+                "Release" to releaseText,
+                "Arquivo" to fileText
+            )
+            rows.forEachIndexed { idx, (label, value) ->
+                if (idx > 0) box.addView(divider(179), LinearLayout.LayoutParams(match, px(1)))
+                val row = LinearLayout(this@MainActivity)
+                row.orientation = LinearLayout.HORIZONTAL
+                row.setPadding(0, px(8), 0, px(8))
+                row.addView(text(label, 12f, col(R.color.texto_2), medium), LinearLayout.LayoutParams(px(104), wrap))
+                row.addView(text(value, 12f, col(R.color.texto), Typeface.MONOSPACE, 0), LinearLayout.LayoutParams(0, wrap, 1f))
+                val rl = LinearLayout.LayoutParams(match, wrap)
+                if (idx == 0) rl.topMargin = px(4)
+                box.addView(row, rl)
+            }
+
+            // notas da release (corpo da release, até 3 linhas)
+            val notes = (rel?.notes ?: "").replace("\r", "")
+                .replace(Regex("(?m)^#+\\s*"), "").replace("**", "").trim()
+            val nb = LinearLayout(this@MainActivity)
+            nb.orientation = LinearLayout.VERTICAL
+            nb.background = shape(col(R.color.superficie_2), 14)
+            nb.setPadding(px(12), px(10), px(12), px(10))
+            nb.addView(text("Notas da release", 12f, col(R.color.texto_2), medium))
+            val nl = LinearLayout.LayoutParams(match, wrap)
+            nl.topMargin = px(4)
+            nb.addView(text(notes.ifEmpty { "Sem notas nesta release." }, 14f, col(R.color.texto), medium, 3), nl)
+            val nbl = LinearLayout.LayoutParams(match, wrap)
+            nbl.topMargin = px(10)
+            box.addView(nb, nbl)
+
+            // chips de ação
+            val page = rel?.pageUrl.orEmpty().ifEmpty { "https://github.com/${app.repo}/releases" }
+            val c1 = ArrayList<View>()
+            c1.add(chip("GitHub", Glyph.EXTERNAL, col(R.color.neutro_tonal), col(R.color.texto)) { openUrl(page) })
+            if (rel != null) {
+                c1.add(chip("Copiar link", Glyph.COPY, col(R.color.neutro_tonal), col(R.color.texto)) {
+                    copyText("link do APK", rel.publicUrl, "Link copiado")
+                })
+            }
+            val rowsLp = LinearLayout.LayoutParams(match, wrap)
+            rowsLp.topMargin = px(12)
+            box.addView(chipRow(*c1.toTypedArray()), rowsLp)
+            if (info != null) {
+                val ul = LinearLayout.LayoutParams(match, wrap)
+                ul.topMargin = px(8)
+                box.addView(chipRow(chip("Desinstalar", Glyph.TRASH, col(R.color.erro_suave), col(R.color.erro)) { uninstall(app) }), ul)
+            }
+            return box
         }
 
         private fun iconView(app: AppEntry, loading: Boolean): View {
@@ -515,7 +728,12 @@ class MainActivity : Activity() {
             val second = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             }
+            val exp = expanded == app.repo
             val button: View
+            fun chevron(): View = Glyph(this@MainActivity, if (exp) Glyph.CHEVRON_UP else Glyph.CHEVRON_DOWN, col(R.color.texto_2))
+            fun chevronLp(): LinearLayout.LayoutParams {
+                val l = LinearLayout.LayoutParams(px(14), px(14)); l.leftMargin = px(6); return l
+            }
             when {
                 pr != null -> {
                     val line = if (pr.pct >= 0) "${pr.pct}% · ${mbNum(pr.done)} de ${mb(pr.total)}" else "Preparando…"
@@ -528,6 +746,7 @@ class MainActivity : Activity() {
                     val wlp = LinearLayout.LayoutParams(px(15), px(15))
                     if (rel != null) wlp.leftMargin = px(6)
                     second.addView(warn, wlp)
+                    if (exp) second.addView(chevron(), chevronLp())
                     button = actionButton("Repetir", Glyph.REFRESH, col(R.color.erro_suave), col(R.color.erro)) { retry(app) }
                 }
                 loading -> {
@@ -538,14 +757,17 @@ class MainActivity : Activity() {
                 }
                 st == "install" -> {
                     second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
+                    second.addView(chevron(), chevronLp())
                     button = actionButton("Baixar", Glyph.DOWNLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { download(app) }
                 }
                 st == "update" -> {
                     second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
+                    second.addView(chevron(), chevronLp())
                     button = actionButton("Atualizar", Glyph.UPLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { download(app) }
                 }
                 else -> {
                     second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
+                    second.addView(chevron(), chevronLp())
                     button = actionButton("Atualizado", Glyph.CHECK, col(R.color.primaria_suave), col(R.color.sobre_primaria_suave), null)
                 }
             }
@@ -561,11 +783,23 @@ class MainActivity : Activity() {
 
             val bg = shape(col(R.color.superficie), 20)
             if (isDark) bg.setStroke(px(1), 0x0FFFFFFF)   // escuro: sem sombra, borda branca a 6%
-            val card = LinearLayout(this@MainActivity).apply {
+            val row = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(iconView(app, loading)); addView(info); addView(button)
+            }
+            val card = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
                 setPadding(px(14), px(14), px(14), px(14))
                 background = bg; elevation = if (isDark) 0f else 2 * dp
-                addView(iconView(app, loading)); addView(info); addView(button)
+                addView(row)
+                if (exp && !loading) addView(detailsView(app, rel, err))
+            }
+            if (!loading) {
+                card.isClickable = true
+                card.setOnClickListener {
+                    expanded = if (expanded == app.repo) null else app.repo
+                    notifyDataSetChanged()
+                }
             }
             return FrameLayout(this@MainActivity).apply {
                 setPadding(px(16), px(5), px(16), px(5)); addView(card)
@@ -597,6 +831,11 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
         const val CLOSE = 3
         const val REFRESH = 4
         const val WARN = 5
+        const val CHEVRON_DOWN = 6
+        const val CHEVRON_UP = 7
+        const val EXTERNAL = 8
+        const val COPY = 9
+        const val TRASH = 10
     }
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -632,6 +871,31 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
             CLOSE -> {
                 path.moveTo(18f, 6f); path.lineTo(6f, 18f)
                 path.moveTo(6f, 6f); path.lineTo(18f, 18f)
+            }
+            CHEVRON_DOWN -> {
+                path.moveTo(6f, 9f); path.lineTo(12f, 15f); path.lineTo(18f, 9f)
+            }
+            CHEVRON_UP -> {
+                path.moveTo(18f, 15f); path.lineTo(12f, 9f); path.lineTo(6f, 15f)
+            }
+            EXTERNAL -> {
+                path.moveTo(15f, 3f); path.lineTo(21f, 3f); path.lineTo(21f, 9f)
+                path.moveTo(10f, 14f); path.lineTo(21f, 3f)
+                path.moveTo(18f, 13f); path.lineTo(18f, 19f); path.quadTo(18f, 21f, 16f, 21f)
+                path.lineTo(5f, 21f); path.quadTo(3f, 21f, 3f, 19f); path.lineTo(3f, 8f)
+                path.quadTo(3f, 6f, 5f, 6f); path.lineTo(11f, 6f)
+            }
+            COPY -> {
+                path.addRoundRect(RectF(8f, 8f, 22f, 22f), 2f, 2f, Path.Direction.CW)
+                path.moveTo(4f, 16f); path.quadTo(2f, 16f, 2f, 14f); path.lineTo(2f, 4f)
+                path.quadTo(2f, 2f, 4f, 2f); path.lineTo(14f, 2f); path.quadTo(16f, 2f, 16f, 4f)
+            }
+            TRASH -> {
+                path.moveTo(3f, 6f); path.lineTo(21f, 6f)
+                path.moveTo(19f, 6f); path.lineTo(19f, 20f); path.quadTo(19f, 22f, 17f, 22f)
+                path.lineTo(7f, 22f); path.quadTo(5f, 22f, 5f, 20f); path.lineTo(5f, 6f)
+                path.moveTo(8f, 6f); path.lineTo(8f, 4f); path.quadTo(8f, 2f, 10f, 2f)
+                path.lineTo(14f, 2f); path.quadTo(16f, 2f, 16f, 4f); path.lineTo(16f, 6f)
             }
             REFRESH -> {
                 path.moveTo(21f, 12f)
