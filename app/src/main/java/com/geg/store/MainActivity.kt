@@ -10,7 +10,11 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.util.TypedValue
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
@@ -21,8 +25,6 @@ import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ProgressBar
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -30,6 +32,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -71,10 +74,67 @@ class MainActivity : Activity() {
         title = "GEG Store"
         adapter = Adapter()
         val dp = resources.displayMetrics.density
-        setContentView(ListView(this).also {
-            it.adapter = adapter; it.divider = null; it.selector = android.graphics.drawable.ColorDrawable(0)
-            it.clipToPadding = false; it.setPadding(0, (8 * dp).toInt(), 0, (24 * dp).toInt())
-        })
+        // desenha por baixo da barra de status (o cabeçalho em gradiente ocupa o topo)
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        val sbId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val top = if (sbId > 0) resources.getDimensionPixelSize(sbId) else (24 * dp).toInt()
+        val barH = (44 * dp).toInt()
+
+        val root = FrameLayout(this)
+
+        // 1) gradiente: barra (44) + 16 de respiro + 40 que os cartões sobrepõem
+        val header = View(this)
+        header.background = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(getColor(R.color.cabecalho_inicio), getColor(R.color.cabecalho_fim))
+        )
+        root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + (100 * dp).toInt()))
+
+        // 2) lista: começa logo abaixo da barra; os cartões ficam sobre o gradiente
+        val list = ListView(this)
+        list.adapter = adapter
+        list.divider = null
+        list.selector = android.graphics.drawable.ColorDrawable(0)
+        list.clipToPadding = false
+        list.setPadding(0, (10 * dp).toInt(), 0, (24 * dp).toInt())
+        val listLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        listLp.topMargin = top + barH
+        root.addView(list, listLp)
+
+        // 3) barra: título + menu ⋮
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.setPadding((20 * dp).toInt(), top, (8 * dp).toInt(), 0)
+        val titleView = TextView(this)
+        titleView.text = "GEG Store"
+        titleView.textSize = 24f
+        titleView.typeface = Typeface.DEFAULT_BOLD
+        titleView.setTextColor(Color.WHITE)
+        bar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val menuBtn = object : View(this) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            override fun onDraw(canvas: Canvas) {
+                val cx = width / 2f
+                val cy = height / 2f
+                val r = 2f * dp
+                val gap = 6f * dp
+                canvas.drawCircle(cx, cy - gap, r, paint)
+                canvas.drawCircle(cx, cy, r, paint)
+                canvas.drawCircle(cx, cy + gap, r, paint)
+            }
+        }
+        val tv = TypedValue()
+        if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)) {
+            menuBtn.setBackgroundResource(tv.resourceId)
+        }
+        menuBtn.contentDescription = "Menu"
+        menuBtn.setOnClickListener { showMenu(it) }
+        bar.addView(menuBtn, LinearLayout.LayoutParams(barH, barH))
+        root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + barH))
+
+        setContentView(root)
         reload()
     }
 
@@ -83,16 +143,16 @@ class MainActivity : Activity() {
         if (apps.isNotEmpty()) adapter.notifyDataSetChanged() // reavalia o que foi instalado
     }
 
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "Atualizar lista")
-        menu.add(0, 3, 1, "Escolher apps")
-        menu.add(0, 2, 2, "Token do GitHub (repos privados)")
-        return true
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) { 1 -> reload(); 2 -> askToken(); 3 -> pickApps() }
-        return true
+    private fun showMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, "Buscar novidades")
+        popup.menu.add(0, 3, 1, "Escolher apps")
+        popup.menu.add(0, 2, 2, "Token do GitHub (repos privados)")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) { 1 -> reload(); 2 -> askToken(); 3 -> pickApps() }
+            true
+        }
+        popup.show()
     }
 
     private fun askToken() {

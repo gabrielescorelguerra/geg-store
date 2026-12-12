@@ -10,6 +10,7 @@ Loja pessoal de APKs para Android. Lista apps cujas **GitHub Releases** têm um 
 - Tudo está em `app/src/main/java/com/geg/store/MainActivity.kt`. Cores e tema em `res/values*/` (há versão `-night`). As cores seguem os tokens do design "A · Laboratório" (`docs/DESIGN.md`): `fundo`, `superficie`, `texto`, `texto_2`, `primaria`, `erro`, etc. (hífen vira `_`). Redesign em andamento por fatias; a ordem e o estado estão no DESIGN.md.
 
 ## Como funciona
+- Tela: sem ActionBar (tema `NoActionBar`, barra de status transparente). Cabeçalho em gradiente (`cabecalho_inicio`→`cabecalho_fim`) com título e menu ⋮ (`PopupMenu`: Buscar novidades, Escolher apps, Token do GitHub); a `ListView` começa abaixo da barra e os cartões sobrepõem 40 dp do gradiente.
 - Lista de apps: `apps.json` na `main` (lido via raw.githubusercontent, com cópia embutida em `app/src/main/assets/apps.json` como fallback) **mais** os repos que o usuário marca em *Menu ⋮ → Escolher apps* (guardado em SharedPreferences).
 - Para cada app: `GET /repos/{repo}/releases`, pega a release mais recente não-draft com asset `.apk`.
 - Estado = instalado? (`PackageManager`) + comparação da **tag da release** com o `versionName` instalado. Se o `versionName` não bate com a tag, usa a última tag que a própria loja instalou (confirmada por `lastUpdateTime`).
