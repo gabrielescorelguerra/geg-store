@@ -84,7 +84,7 @@ Alternativa sem arquivos extras: Roboto do sistema com os mesmos tamanhos e peso
   O esqueleto do botão (carregando) também tem 132 dp, então a coluna da direita fica sempre alinhada.
 - **Interruptor**: `Ligado` × `Tema`, 48 × 28.
 - **Ícone de app** (página Direções): estilo do logo (gradiente diagonal, ondas brancas a ~8–10%, sombra longa a 10%,
-  glifo branco). Cada app tem a sua cor; o GEG Store é o frasco verde. O arredondamento é definido onde o ícone é usado.
+  glifo branco). Cada app tem a sua cor; o GEG Store é o carrinho verde. O arredondamento é definido onde o ícone é usado.
 
 ### Cartão expandido (detalhes de dev)
 Abaixo de um divisor:
