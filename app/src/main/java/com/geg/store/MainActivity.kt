@@ -38,6 +38,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
@@ -89,8 +90,41 @@ class MainActivity : Activity() {
     private val progress = mutableMapOf<String, Prog>()
     private val canceled = ConcurrentHashMap.newKeySet<String>() // downloads que o usuário cancelou
     private lateinit var adapter: Adapter
+    private lateinit var mainRoot: View
+    private var statusTop = 0
+    private var inSettings = false
     private val prefs by lazy { getSharedPreferences("store", MODE_PRIVATE) }
     private val token get() = prefs.getString("token", "").orEmpty()
+
+    /** Tema Sistema/Claro/Escuro: força o modo noturno da configuração antes de os recursos serem lidos. */
+    override fun attachBaseContext(base: Context) {
+        val mode = base.getSharedPreferences("store", MODE_PRIVATE).getString("theme", "system")
+        if (mode == "light" || mode == "dark") {
+            val cfg = Configuration(base.resources.configuration)
+            val night = if (mode == "dark") Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            cfg.uiMode = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+            super.attachBaseContext(base.createConfigurationContext(cfg))
+        } else {
+            super.attachBaseContext(base)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("settings", inSettings)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (inSettings) showMain() else super.onBackPressed()
+    }
+
+    /** Ícones da barra de status: claros sobre o gradiente, escuros sobre o fundo claro dos Ajustes. */
+    private fun applySystemBars(lightBackground: Boolean) {
+        var f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        if (lightBackground) f = f or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        window.decorView.systemUiVisibility = f
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,10 +132,10 @@ class MainActivity : Activity() {
         adapter = Adapter()
         val dp = resources.displayMetrics.density
         // desenha por baixo da barra de status (o cabeçalho em gradiente ocupa o topo)
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        applySystemBars(false)
         val sbId = resources.getIdentifier("status_bar_height", "dimen", "android")
         val top = if (sbId > 0) resources.getDimensionPixelSize(sbId) else (24 * dp).toInt()
+        statusTop = top
         val barH = (44 * dp).toInt()
 
         val root = FrameLayout(this)
@@ -157,7 +191,8 @@ class MainActivity : Activity() {
         bar.addView(menuBtn, LinearLayout.LayoutParams(barH, barH))
         root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + barH))
 
-        setContentView(root)
+        mainRoot = root
+        if (savedInstanceState?.getBoolean("settings") == true) showSettings() else setContentView(root)
         reload()
     }
 
@@ -170,12 +205,151 @@ class MainActivity : Activity() {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Buscar novidades")
         popup.menu.add(0, 3, 1, "Escolher apps")
-        popup.menu.add(0, 2, 2, "Token do GitHub (repos privados)")
+        popup.menu.add(0, 2, 2, "Ajustes")
         popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) { 1 -> reload(); 2 -> askToken(); 3 -> pickApps() }
+            when (item.itemId) { 1 -> reload(); 2 -> showSettings(); 3 -> pickApps() }
             true
         }
         popup.show()
+    }
+
+    private fun showMain() {
+        inSettings = false
+        applySystemBars(false)
+        setContentView(mainRoot)
+    }
+
+    /** Tela de Ajustes (no lugar do diálogo de token): GitHub e Aparência. */
+    private fun showSettings() {
+        inSettings = true
+        applySystemBars(!isDark)
+        val dp = resources.displayMetrics.density
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        fun px(v: Int) = (v * dp).toInt()
+        fun col(id: Int) = getColor(id)
+        fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius * dp }
+        fun tv(t: String, size: Float, color: Int, face: Typeface): TextView {
+            val v = TextView(this)
+            v.text = t; v.textSize = size; v.setTextColor(color); v.typeface = face
+            return v
+        }
+        fun section(t: String, first: Boolean): TextView {
+            val v = tv(t.uppercase(), 12f, col(R.color.texto_2), Typeface.DEFAULT_BOLD)
+            v.letterSpacing = 0.08f
+            val lp = LinearLayout.LayoutParams(match, wrap)
+            lp.topMargin = px(if (first) 12 else 22); lp.bottomMargin = px(8); lp.leftMargin = px(12)
+            v.layoutParams = lp
+            return v
+        }
+        fun group(): LinearLayout {
+            val g = LinearLayout(this)
+            g.orientation = LinearLayout.VERTICAL
+            val bg = shape(col(R.color.superficie), 20)
+            if (isDark) bg.setStroke(px(1), 0x0FFFFFFF) else g.elevation = dp
+            g.background = bg
+            g.layoutParams = LinearLayout.LayoutParams(match, wrap)
+            return g
+        }
+        fun row(): LinearLayout {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.gravity = Gravity.CENTER_VERTICAL
+            r.setPadding(px(16), px(12), px(16), px(12))
+            return r
+        }
+        fun pill(label: String, onClick: () -> Unit): View {
+            val v = tv(label, 13f, col(R.color.sobre_primaria_suave), Typeface.DEFAULT_BOLD)
+            v.gravity = Gravity.CENTER
+            v.setPadding(px(14), px(7), px(14), px(7))
+            v.background = RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33808080), shape(col(R.color.primaria_suave), 999), shape(Color.BLACK, 999)
+            )
+            v.isClickable = true
+            v.setOnClickListener { onClick() }
+            return v
+        }
+
+        val page = LinearLayout(this)
+        page.orientation = LinearLayout.VERTICAL
+        page.setPadding(px(16), statusTop, px(16), px(24))
+
+        // barra: voltar + título
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.gravity = Gravity.CENTER_VERTICAL
+        val backBox = FrameLayout(this)
+        val tvr = TypedValue()
+        if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tvr, true)) {
+            backBox.setBackgroundResource(tvr.resourceId)
+        }
+        backBox.contentDescription = "Voltar"
+        backBox.setOnClickListener { showMain() }
+        backBox.addView(Glyph(this, Glyph.ARROW_LEFT, col(R.color.texto)), FrameLayout.LayoutParams(px(24), px(24), Gravity.CENTER))
+        bar.addView(backBox, LinearLayout.LayoutParams(px(44), px(44)))
+        val titleLp = LinearLayout.LayoutParams(wrap, wrap)
+        titleLp.leftMargin = px(8)
+        bar.addView(tv("Ajustes", 20f, col(R.color.texto), Typeface.DEFAULT_BOLD), titleLp)
+        page.addView(bar, LinearLayout.LayoutParams(match, px(44)))
+
+        // GitHub · token
+        page.addView(section("GitHub", true))
+        val gh = group()
+        val tokenRow = row()
+        val left = LinearLayout(this)
+        left.orientation = LinearLayout.VERTICAL
+        left.addView(tv("Token de acesso", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        val tokenText = if (token.isEmpty()) "Não configurado · só para repos privados"
+            else "Configurado · termina em …" + token.takeLast(4)
+        val sub = tv(tokenText, 13f, col(R.color.texto_2), medium)
+        sub.setPadding(0, px(2), 0, 0)
+        left.addView(sub)
+        tokenRow.addView(left, LinearLayout.LayoutParams(0, wrap, 1f))
+        if (token.isNotEmpty()) {
+            val cl = LinearLayout.LayoutParams(wrap, wrap)
+            cl.rightMargin = px(8)
+            tokenRow.addView(pill("Limpar") {
+                prefs.edit().remove("token").apply()
+                Toast.makeText(this, "Token removido", Toast.LENGTH_SHORT).show()
+                reload(); showSettings()
+            }, cl)
+            tokenRow.addView(pill("Alterar") { askToken() })
+        } else {
+            tokenRow.addView(pill("Adicionar") { askToken() })
+        }
+        gh.addView(tokenRow)
+        page.addView(gh)
+
+        // Aparência · tema
+        page.addView(section("Aparência", false))
+        val look = group()
+        val themeRow = row()
+        themeRow.addView(tv("Tema", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD), LinearLayout.LayoutParams(0, wrap, 1f))
+        val seg = LinearLayout(this)
+        seg.orientation = LinearLayout.HORIZONTAL
+        seg.background = shape(col(R.color.superficie_2), 999)
+        seg.setPadding(px(3), px(3), px(3), px(3))
+        val current = prefs.getString("theme", "system")
+        for ((key, name) in listOf("system" to "Sistema", "light" to "Claro", "dark" to "Escuro")) {
+            val sel = current == key
+            val o = tv(name, 13f, if (sel) col(R.color.sobre_primaria) else col(R.color.texto), if (sel) Typeface.DEFAULT_BOLD else medium)
+            o.gravity = Gravity.CENTER
+            o.setPadding(px(14), px(7), px(14), px(7))
+            if (sel) o.background = shape(col(R.color.primaria), 999)
+            o.setOnClickListener {
+                if (!sel) { prefs.edit().putString("theme", key).apply(); recreate() }
+            }
+            seg.addView(o)
+        }
+        themeRow.addView(seg)
+        look.addView(themeRow)
+        page.addView(look)
+
+        val scroll = ScrollView(this)
+        scroll.isFillViewport = true
+        scroll.addView(page)
+        setContentView(scroll)
     }
 
     private fun askToken() {
@@ -189,6 +363,7 @@ class MainActivity : Activity() {
             .setView(input)
             .setPositiveButton("Salvar") { _, _ ->
                 prefs.edit().putString("token", input.text.toString().trim()).apply(); reload()
+                if (inSettings) showSettings()
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -836,6 +1011,7 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
         const val EXTERNAL = 8
         const val COPY = 9
         const val TRASH = 10
+        const val ARROW_LEFT = 11
     }
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -871,6 +1047,10 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
             CLOSE -> {
                 path.moveTo(18f, 6f); path.lineTo(6f, 18f)
                 path.moveTo(6f, 6f); path.lineTo(18f, 18f)
+            }
+            ARROW_LEFT -> {
+                path.moveTo(19f, 12f); path.lineTo(5f, 12f)
+                path.moveTo(12f, 19f); path.lineTo(5f, 12f); path.lineTo(12f, 5f)
             }
             CHEVRON_DOWN -> {
                 path.moveTo(6f, 9f); path.lineTo(12f, 15f); path.lineTo(18f, 9f)
