@@ -1,6 +1,6 @@
 # Design da GEG Store
 
-**Guia comum geg-labs** (tokens, componentes, movimento, ícones): https://github.com/geg-labs/.github/tree/main/design
+**Guia comum geg-labs** (tokens, componentes, movimento, ícones): https://github.com/geg-labs/geg-design
 — a loja segue o nível **Estrito** e é a implementação de referência. Biblioteca no Figma:
 https://www.figma.com/design/ZVnuHxZBYCavzsDaWTqVX5
 

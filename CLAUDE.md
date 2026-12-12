@@ -41,7 +41,7 @@ Loja pessoal de APKs para Android. Lista apps cujas **GitHub Releases** têm um 
 - Commits e pushes: só na `main` quando o usuário pedir; não abrir PR sem pedido.
 
 ## Design
-Segue o guia comum geg-labs (https://github.com/geg-labs/.github/tree/main/design), nível **Estrito**: a loja é a
+Segue o guia comum geg-labs (https://github.com/geg-labs/geg-design), nível **Estrito**: a loja é a
 implementação de referência. Biblioteca no Figma: https://www.figma.com/design/ZVnuHxZBYCavzsDaWTqVX5.
 Mudança visual que valha para todos os projetos (token, componente, animação) vai primeiro para o guia e o Figma.
 `docs/DESIGN.md` guarda só o que é da loja (decisões, catálogo de erros, telas, fluxos).
