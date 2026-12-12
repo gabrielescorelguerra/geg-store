@@ -6,7 +6,6 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -1094,20 +1093,156 @@ class MainActivity : Activity() {
     }
 
     private fun askToken() {
-        val input = EditText(this).apply {
-            setText(token); hint = "github_pat_..."
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        val input = dialogField("github_pat_...", token, password = true)
+        showDialog(
+            "Token do GitHub", "Opcional. Só para repositórios privados (leitura de Contents).", field = input,
+            positive = "Salvar"
+        ) {
+            prefs.edit().putString("token", input.text.toString().trim()).apply(); reload()
+            if (inSettings) showSettings()
         }
-        AlertDialog.Builder(this)
-            .setTitle("Token do GitHub")
-            .setMessage("Opcional. Só para repositórios privados (leitura de Contents).")
-            .setView(input)
-            .setPositiveButton("Salvar") { _, _ ->
-                prefs.edit().putString("token", input.text.toString().trim()).apply(); reload()
-                if (inSettings) showSettings()
+    }
+
+    // ---------- Diálogo no estilo do design ----------
+
+    /** Campo de texto do diálogo: caixa superficie_2, raio 14, 48 dp, sem sublinhado. */
+    private fun dialogField(hint: String, value: String = "", password: Boolean = false): EditText {
+        val dp = resources.displayMetrics.density
+        val e = EditText(this)
+        e.hint = hint
+        e.setText(value)
+        e.setSelection(value.length)
+        e.setSingleLine(true)
+        e.textSize = 15f
+        e.typeface = Fonts.medium
+        e.setTextColor(getColor(R.color.texto))
+        e.setHintTextColor(getColor(R.color.texto_2))
+        e.background = GradientDrawable().apply { setColor(getColor(R.color.superficie_2)); cornerRadius = 14 * dp }
+        e.setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
+        e.minHeight = (48 * dp).toInt()
+        if (password) e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        return e
+    }
+
+    /**
+     * Diálogo do app (no lugar do AlertDialog do sistema): cartão superficie com raio 28 e padding 24, título
+     * Título/Seção (18 Bold), texto Corpo em texto_2, campo ou lista opcionais e botões em pílula à direita
+     * (Cancelar tonal, ação em primaria). [items] = (título, detalhe) por linha; tocar numa linha chama [onItem].
+     */
+    private fun showDialog(
+        title: String, message: String? = null, field: EditText? = null,
+        items: List<Pair<String, String>>? = null, onItem: ((Int) -> Unit)? = null,
+        negative: String = "Cancelar", positive: String? = null, onPositive: (() -> Unit)? = null
+    ) {
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+        val d = android.app.Dialog(this)
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(px(24), px(24), px(24), px(16))
+        val bg = GradientDrawable().apply { setColor(getColor(R.color.superficie)); cornerRadius = 28 * dp }
+        if (isDark) bg.setStroke(px(1), 0x0FFFFFFF)
+        box.background = bg
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+
+        val t = TextView(this)
+        t.text = title
+        t.textSize = 18f
+        t.typeface = Fonts.bold
+        t.setTextColor(getColor(R.color.texto))
+        box.addView(t)
+        if (message != null) {
+            val m = TextView(this)
+            m.text = message
+            m.textSize = 14f
+            m.typeface = Fonts.medium
+            m.setTextColor(getColor(R.color.texto_2))
+            m.setLineSpacing(0f, 1.15f)
+            val ml = LinearLayout.LayoutParams(match, wrap)
+            ml.topMargin = px(8)
+            box.addView(m, ml)
+        }
+        if (field != null) {
+            val fl = LinearLayout.LayoutParams(match, wrap)
+            fl.topMargin = px(16)
+            box.addView(field, fl)
+        }
+        if (items != null) {
+            val list = LinearLayout(this)
+            list.orientation = LinearLayout.VERTICAL
+            items.forEachIndexed { i, (main, sub) ->
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.VERTICAL
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.setPadding(px(12), px(10), px(12), px(10))
+                row.minimumHeight = px(56)
+                val shape = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = 14 * dp }
+                row.background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x1F808080), null, shape)
+                val a = TextView(this)
+                a.text = main; a.textSize = 15f; a.typeface = Fonts.bold; a.setTextColor(getColor(R.color.texto))
+                row.addView(a)
+                if (sub.isNotEmpty()) {
+                    val b = TextView(this)
+                    b.text = sub; b.textSize = 13f; b.typeface = Fonts.medium; b.setTextColor(getColor(R.color.texto_2))
+                    row.addView(b)
+                }
+                row.setOnClickListener { d.dismiss(); onItem?.invoke(i) }
+                list.addView(row, LinearLayout.LayoutParams(match, wrap))
             }
-            .setNegativeButton("Cancelar", null)
-            .show()
+            val sc = object : ScrollView(this) {
+                override fun onMeasure(w: Int, h: Int) =
+                    super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(px(360), View.MeasureSpec.AT_MOST))
+            }
+            sc.addView(list)
+            val sl = LinearLayout.LayoutParams(match, wrap)
+            sl.topMargin = px(12)
+            sl.leftMargin = -px(12); sl.rightMargin = -px(12)
+            box.addView(sc, sl)
+        }
+
+        val buttons = LinearLayout(this)
+        buttons.orientation = LinearLayout.HORIZONTAL
+        buttons.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        fun pill(label: String, bgc: Int, fg: Int, click: () -> Unit): View {
+            val b = TextView(this)
+            b.text = label
+            b.textSize = 14f
+            b.typeface = Fonts.bold
+            b.setTextColor(fg)
+            b.gravity = Gravity.CENTER
+            b.setPadding(px(20), 0, px(20), 0)
+            b.background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x33808080),
+                GradientDrawable().apply { setColor(bgc); cornerRadius = 999 * dp },
+                GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = 999 * dp })
+            b.setOnClickListener { click() }
+            return b
+        }
+        buttons.addView(pill(negative, getColor(R.color.neutro_tonal), getColor(R.color.texto)) { d.dismiss() },
+            LinearLayout.LayoutParams(wrap, px(40)))
+        if (positive != null) {
+            val lp = LinearLayout.LayoutParams(wrap, px(40))
+            lp.leftMargin = px(8)
+            buttons.addView(pill(positive, getColor(R.color.primaria), getColor(R.color.sobre_primaria)) {
+                d.dismiss(); onPositive?.invoke()
+            }, lp)
+        }
+        val bl = LinearLayout.LayoutParams(match, wrap)
+        bl.topMargin = px(20)
+        box.addView(buttons, bl)
+
+        d.setContentView(box)
+        d.window?.let { w ->
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            val width = minOf(resources.displayMetrics.widthPixels - px(48), px(400))
+            w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setDimAmount(0.4f)
+            if (field != null) w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        }
+        field?.setOnEditorActionListener { _, _, _ -> d.dismiss(); onPositive?.invoke(); true }
+        d.show()
+        field?.requestFocus()
     }
 
     // ---------- Escolher apps ----------
@@ -1203,24 +1338,21 @@ class MainActivity : Activity() {
     }
 
     private fun addRepoDialog() {
-        val input = EditText(this)
-        input.hint = "dono/repositório ou endereço do GitHub"
-        input.setSingleLine(true)
-        AlertDialog.Builder(this)
-            .setTitle("Adicionar repositório")
-            .setView(input)
-            .setPositiveButton("Adicionar") { _, _ ->
-                val repo = parseRepo(input.text.toString())
-                if (repo == null) {
-                    Toast.makeText(this, "Endereço inválido", Toast.LENGTH_SHORT).show()
-                } else {
-                    if (repo !in pickerRepos) pickerRepos = (pickerRepos + repo).sorted()
-                    setSelected(repo, true)
-                    pickerAdapter?.refresh()
-                }
+        val input = dialogField("dono/repo ou endereço do GitHub")
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        showDialog(
+            "Adicionar repositório", "Qualquer repositório público com release que tenha um .apk.", field = input,
+            positive = "Adicionar"
+        ) {
+            val repo = parseRepo(input.text.toString())
+            if (repo == null) {
+                Toast.makeText(this, "Endereço inválido", Toast.LENGTH_SHORT).show()
+            } else {
+                if (repo !in pickerRepos) pickerRepos = (pickerRepos + repo).sorted()
+                setSelected(repo, true)
+                pickerAdapter?.refresh()
             }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        }
     }
 
     /** Tela Escolher apps: busca, filtro por dono, grupos Na loja / Outros repositórios. */
@@ -1675,26 +1807,19 @@ class MainActivity : Activity() {
         }
         val items = list.mapIndexed { i, r ->
             val d = parseIso(r.published)
-            r.tag + (if (i == 0) " (mais recente)" else "") +
-                (if (d > 0L) " · " + fmtDate(d, "d MMM yyyy") else "") + " · " + mb(r.size)
-        }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Versões anteriores")
-            .setItems(items) { _, which -> confirmOlder(app, list[which]) }
-            .setNegativeButton("Fechar", null)
-            .show()
+            Pair(r.tag + (if (i == 0) " · mais recente" else ""),
+                (if (d > 0L) fmtDate(d, "d MMM yyyy") + " · " else "") + mb(r.size))
+        }
+        showDialog("Versões anteriores", items = items, onItem = { confirmOlder(app, list[it]) }, negative = "Fechar")
     }
 
     private fun confirmOlder(app: AppEntry, rel: Release) {
-        AlertDialog.Builder(this)
-            .setTitle(rel.tag)
-            .setMessage(
-                "O Android não deixa instalar uma versão mais antiga por cima da atual. " +
-                    "Se o app já está instalado, desinstale antes (isso apaga os dados do app). Baixar mesmo assim?"
-            )
-            .setPositiveButton("Baixar") { _, _ -> download(app, rel) }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        showDialog(
+            "Instalar " + rel.tag + "?",
+            "O Android não deixa instalar uma versão mais antiga por cima da atual. " +
+                "Se o app já está instalado, desinstale antes (isso apaga os dados do app). Baixar mesmo assim?",
+            positive = "Baixar"
+        ) { download(app, rel) }
     }
 
     @Suppress("DEPRECATION")
