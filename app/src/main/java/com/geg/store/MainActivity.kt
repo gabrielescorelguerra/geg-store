@@ -13,7 +13,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -30,9 +32,11 @@ import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -93,6 +97,16 @@ class MainActivity : Activity() {
     private lateinit var mainRoot: View
     private var statusTop = 0
     private var inSettings = false
+    private lateinit var listView: ListView
+    private lateinit var chipsRow: LinearLayout
+    private lateinit var barView: View
+    private lateinit var searchBox: View
+    private lateinit var searchEdit: EditText
+    private var filter = "all"          // all | upd | ok | new | err
+    private var query = ""
+    private var searching = false
+    private var chipSig = ""
+    private val queue = java.util.ArrayDeque<String>()   // fila do "Atualizar tudo" (repos)
     private val prefs by lazy { getSharedPreferences("store", MODE_PRIVATE) }
     private val token get() = prefs.getString("token", "").orEmpty()
 
@@ -116,7 +130,7 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (inSettings) showMain() else super.onBackPressed()
+        if (inSettings) showMain() else if (searching) closeSearch() else super.onBackPressed()
     }
 
     /** Ícones da barra de status: claros sobre o gradiente, escuros sobre o fundo claro dos Ajustes. */
@@ -140,13 +154,13 @@ class MainActivity : Activity() {
 
         val root = FrameLayout(this)
 
-        // 1) gradiente: barra (44) + 16 de respiro + 40 que os cartões sobrepõem
+        // 1) gradiente: barra (44) + 20 + chips (36) + 24 de respiro + 40 que os cartões sobrepõem
         val header = View(this)
         header.background = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(getColor(R.color.cabecalho_inicio), getColor(R.color.cabecalho_fim))
         )
-        root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + (100 * dp).toInt()))
+        root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + (164 * dp).toInt()))
 
         // 2) lista: começa logo abaixo da barra; os cartões ficam sobre o gradiente
         val list = ListView(this)
@@ -154,9 +168,10 @@ class MainActivity : Activity() {
         list.divider = null
         list.selector = android.graphics.drawable.ColorDrawable(0)
         list.clipToPadding = false
-        list.setPadding(0, (10 * dp).toInt(), 0, (24 * dp).toInt())
+        list.setPadding(0, (24 * dp).toInt(), 0, (24 * dp).toInt())
+        listView = list
         val listLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        listLp.topMargin = top + barH
+        listLp.topMargin = top + (100 * dp).toInt()   // abaixo da barra e dos chips
         root.addView(list, listLp)
 
         // 3) barra: título + menu ⋮
@@ -189,7 +204,75 @@ class MainActivity : Activity() {
         menuBtn.contentDescription = "Menu"
         menuBtn.setOnClickListener { showMenu(it) }
         bar.addView(menuBtn, LinearLayout.LayoutParams(barH, barH))
+        val searchBtn = FrameLayout(this)
+        if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)) {
+            searchBtn.setBackgroundResource(tv.resourceId)
+        }
+        searchBtn.contentDescription = "Buscar"
+        searchBtn.setOnClickListener { openSearch() }
+        searchBtn.addView(Glyph(this, Glyph.SEARCH, Color.WHITE), FrameLayout.LayoutParams((22 * dp).toInt(), (22 * dp).toInt(), Gravity.CENTER))
+        bar.addView(searchBtn, 1, LinearLayout.LayoutParams(barH, barH))
         root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + barH))
+        barView = bar
+
+        // 4) campo de busca: ocupa o lugar da barra enquanto a busca está aberta
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.HORIZONTAL
+        box.gravity = Gravity.CENTER_VERTICAL
+        val boxColor = getColor(R.color.superficie)
+        box.background = GradientDrawable().apply { setColor(boxColor); cornerRadius = 22 * dp }
+        box.visibility = View.GONE
+        val backS = FrameLayout(this)
+        backS.contentDescription = "Fechar busca"
+        backS.setOnClickListener { closeSearch() }
+        backS.addView(Glyph(this, Glyph.ARROW_LEFT, getColor(R.color.texto_2)), FrameLayout.LayoutParams((20 * dp).toInt(), (20 * dp).toInt(), Gravity.CENTER))
+        box.addView(backS, LinearLayout.LayoutParams(barH, barH))
+        val edit = EditText(this)
+        edit.background = null
+        edit.hint = "Buscar apps"
+        edit.setHintTextColor(getColor(R.color.texto_2))
+        edit.setTextColor(getColor(R.color.texto))
+        edit.textSize = 16f
+        edit.setSingleLine(true)
+        edit.setPadding(0, 0, 0, 0)
+        box.addView(edit, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        val clear = FrameLayout(this)
+        clear.visibility = View.INVISIBLE
+        clear.contentDescription = "Limpar"
+        clear.setOnClickListener { edit.setText("") }
+        clear.addView(Glyph(this, Glyph.CLOSE, getColor(R.color.texto_2)), FrameLayout.LayoutParams((18 * dp).toInt(), (18 * dp).toInt(), Gravity.CENTER))
+        box.addView(clear, LinearLayout.LayoutParams(barH, barH))
+        edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString().orEmpty()
+                clear.visibility = if (query.isEmpty()) View.INVISIBLE else View.VISIBLE
+                adapter.notifyDataSetChanged()
+                listView.setSelection(0)
+            }
+        })
+        val boxLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH)
+        boxLp.topMargin = top
+        boxLp.leftMargin = (16 * dp).toInt()
+        boxLp.rightMargin = (16 * dp).toInt()
+        root.addView(box, boxLp)
+        searchBox = box
+        searchEdit = edit
+
+        // 5) chips de filtro (rolam para o lado)
+        val scroller = HorizontalScrollView(this)
+        scroller.isHorizontalScrollBarEnabled = false
+        scroller.overScrollMode = View.OVER_SCROLL_NEVER
+        val cr = LinearLayout(this)
+        cr.orientation = LinearLayout.HORIZONTAL
+        cr.gravity = Gravity.CENTER_VERTICAL
+        cr.setPadding((16 * dp).toInt(), 0, (8 * dp).toInt(), 0)
+        scroller.addView(cr, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val chipsLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (36 * dp).toInt())
+        chipsLp.topMargin = top + barH + (20 * dp).toInt()
+        root.addView(scroller, chipsLp)
+        chipsRow = cr
 
         mainRoot = root
         if (savedInstanceState?.getBoolean("settings") == true) showSettings() else setContentView(root)
@@ -199,6 +282,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (apps.isNotEmpty()) adapter.notifyDataSetChanged() // reavalia o que foi instalado
+        nextInQueue()                                          // segue a fila do Atualizar tudo
     }
 
     private fun showMenu(anchor: View) {
@@ -211,6 +295,102 @@ class MainActivity : Activity() {
             true
         }
         popup.show()
+    }
+
+    // ---------- filtros, busca e Atualizar tudo ----------
+
+    /** Categoria exclusiva do app para os chips: err | load | upd | ok | new. */
+    private fun cat(app: AppEntry): String {
+        if (errors[app.repo] != null) return "err"
+        if (!releases.containsKey(app.repo)) return "load"
+        return when (state(app)) { "update" -> "upd"; "ok" -> "ok"; "install" -> "new"; else -> "err" }
+    }
+
+    private fun counts(): Map<String, Int> {
+        val m = linkedMapOf("all" to apps.size, "upd" to 0, "ok" to 0, "new" to 0, "err" to 0)
+        for (a in apps) {
+            val c = cat(a)
+            if (m.containsKey(c)) m[c] = (m[c] ?: 0) + 1
+        }
+        return m
+    }
+
+    /** Minúsculas e sem acentos, para a busca. */
+    private fun norm(t: String): String =
+        java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
+
+    private fun updateChips() {
+        if (!::chipsRow.isInitialized) return
+        val cnt = counts()
+        val sig = cnt.entries.joinToString(",") { it.key + it.value } + "|" + filter
+        if (sig == chipSig) return
+        chipSig = sig
+        chipsRow.removeAllViews()
+        if (apps.isEmpty()) return
+        val dp = resources.displayMetrics.density
+        val labels = listOf("all" to "Todos", "upd" to "Atualizações", "ok" to "Em dia", "new" to "Não instalados", "err" to "Com erro")
+        for ((key, name) in labels) {
+            val n = cnt[key] ?: 0
+            if (key != "all" && n == 0) continue
+            val sel = filter == key
+            val c = TextView(this)
+            c.text = name + " " + n
+            c.textSize = 13f
+            c.typeface = Typeface.DEFAULT_BOLD
+            c.gravity = Gravity.CENTER
+            c.setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
+            c.setTextColor(if (sel) getColor(R.color.sobre_primaria_suave) else Color.WHITE)
+            val chipColor = if (sel) getColor(R.color.primaria_suave) else 0x33FFFFFF
+            c.background = GradientDrawable().apply { setColor(chipColor); cornerRadius = 999 * dp }
+            c.setOnClickListener {
+                filter = key
+                adapter.notifyDataSetChanged()
+                listView.setSelection(0)
+            }
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (36 * dp).toInt())
+            lp.rightMargin = (8 * dp).toInt()
+            chipsRow.addView(c, lp)
+        }
+    }
+
+    private fun openSearch() {
+        searching = true
+        barView.visibility = View.GONE
+        searchBox.visibility = View.VISIBLE
+        searchEdit.requestFocus()
+        searchEdit.post {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                .showSoftInput(searchEdit, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun closeSearch() {
+        searching = false
+        searchEdit.setText("")
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(searchEdit.windowToken, 0)
+        searchBox.visibility = View.GONE
+        barView.visibility = View.VISIBLE
+    }
+
+    /** Atualizar tudo: baixa e abre o instalador de um app por vez (a fila segue em onResume). */
+    private fun updateAll() {
+        val todo = apps.filter { cat(it) == "upd" }
+        if (todo.isEmpty()) return
+        if (!packageManager.canRequestPackageInstalls()) { download(todo[0]); return }  // pede a permissão
+        queue.clear()
+        todo.forEach { queue.add(it.repo) }
+        Toast.makeText(this, "Atualizando ${todo.size} apps, um por vez…", Toast.LENGTH_LONG).show()
+        nextInQueue()
+    }
+
+    private fun nextInQueue() {
+        if (progress.isNotEmpty()) return
+        while (true) {
+            val repo = queue.pollFirst() ?: return
+            val app = apps.firstOrNull { it.repo == repo } ?: continue
+            if (cat(app) == "upd") { download(app); return }
+        }
     }
 
     private fun showMain() {
@@ -631,7 +811,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 val msg = describe(e, last)
                 val tech = "${e.javaClass.simpleName}: ${e.message}"
-                ui.post { progress.remove(app.repo); fail(app.repo, msg, rel.publicUrl, tech); adapter.notifyDataSetChanged() }
+                ui.post { progress.remove(app.repo); fail(app.repo, msg, rel.publicUrl, tech); adapter.notifyDataSetChanged(); nextInQueue() }
             }
         }
     }
@@ -670,9 +850,32 @@ class MainActivity : Activity() {
     private fun mb(bytes: Long) = if (bytes > 0) mbNum(bytes) + " MB" else "APK"
 
     private inner class Adapter : BaseAdapter() {
-        override fun getCount() = apps.size
-        override fun getItem(i: Int) = apps[i]
+        private var shown: List<AppEntry> = emptyList()
+        private var strip = false      // faixa "Atualizar tudo" no topo
+        private var emptyMsg = false   // nenhum app para mostrar (busca sem resultado)
+
+        override fun notifyDataSetChanged() {
+            recompute()
+            super.notifyDataSetChanged()
+            updateChips()
+        }
+
+        private fun recompute() {
+            if (filter != "all" && (counts()[filter] ?: 0) == 0) filter = "all"
+            val q = norm(query.trim())
+            shown = apps.filter {
+                (filter == "all" || cat(it) == filter) &&
+                    (q.isEmpty() || norm(it.name).contains(q) || norm(it.repo).contains(q))
+            }
+            strip = filter == "upd" && shown.isNotEmpty()
+            emptyMsg = shown.isEmpty() && apps.isNotEmpty()
+        }
+
+        override fun getCount() = if (emptyMsg) 1 else shown.size + (if (strip) 1 else 0)
+        override fun getItem(i: Int): Any? = null
         override fun getItemId(i: Int) = i.toLong()
+        override fun getViewTypeCount() = 3
+        override fun getItemViewType(i: Int) = if (emptyMsg) 2 else if (strip && i == 0) 1 else 0
 
         private val dp get() = resources.displayMetrics.density
         private fun px(v: Int) = (v * dp).toInt()
@@ -886,8 +1089,45 @@ class MainActivity : Activity() {
             return b
         }
 
+        private fun stripView(): View {
+            val n = counts()["upd"] ?: 0
+            val row = LinearLayout(this@MainActivity)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(px(16), px(10), px(10), px(10))
+            row.background = shape(col(R.color.primaria_suave), 20)
+            val label = n.toString() + (if (n == 1) " atualização" else " atualizações")
+            row.addView(text(label, 14f, col(R.color.sobre_primaria_suave), Typeface.DEFAULT_BOLD), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(actionButton("Atualizar tudo", Glyph.UPLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { updateAll() })
+            val w = FrameLayout(this@MainActivity)
+            w.setPadding(px(16), px(5), px(16), px(5))
+            w.addView(row)
+            return w
+        }
+
+        private fun emptyView(): View {
+            val box = LinearLayout(this@MainActivity)
+            box.orientation = LinearLayout.VERTICAL
+            box.gravity = Gravity.CENTER_HORIZONTAL
+            box.setPadding(px(24), px(40), px(24), px(24))
+            val title = if (query.isBlank()) "Nenhum app" else "Nenhum app para “" + query.trim() + "”"
+            box.addView(text(title, 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+            val sub = text("Procure outros repositórios em Escolher apps.", 13f, col(R.color.texto_2), medium, 0)
+            sub.gravity = Gravity.CENTER
+            sub.setPadding(0, px(4), 0, 0)
+            box.addView(sub)
+            val b = actionButton("Escolher apps", Glyph.SEARCH, col(R.color.primaria), col(R.color.sobre_primaria)) { pickApps() }
+            val blp = LinearLayout.LayoutParams(px(132), px(36))
+            blp.topMargin = px(16)
+            b.layoutParams = blp
+            box.addView(b)
+            return box
+        }
+
         override fun getView(i: Int, convert: View?, parent: ViewGroup): View {
-            val app = apps[i]
+            if (emptyMsg) return emptyView()
+            if (strip && i == 0) return stripView()
+            val app = shown[if (strip) i - 1 else i]
             val st = state(app)
             val rel = releases[app.repo]
             val pr = progress[app.repo]
@@ -913,7 +1153,7 @@ class MainActivity : Activity() {
                 pr != null -> {
                     val line = if (pr.pct >= 0) "${pr.pct}% · ${mbNum(pr.done)} de ${mb(pr.total)}" else "Preparando…"
                     second.addView(text(line, 13f, col(R.color.sobre_primaria_suave), medium))
-                    button = actionButton("Cancelar", Glyph.CLOSE, col(R.color.neutro_tonal), col(R.color.texto)) { canceled.add(app.repo) }
+                    button = actionButton("Cancelar", Glyph.CLOSE, col(R.color.neutro_tonal), col(R.color.texto)) { queue.clear(); canceled.add(app.repo) }
                 }
                 err != null -> {
                     if (rel != null) second.addView(text(mb(rel.size), 13f, col(R.color.texto_2), medium))
@@ -1012,6 +1252,7 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
         const val COPY = 9
         const val TRASH = 10
         const val ARROW_LEFT = 11
+        const val SEARCH = 12
     }
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1047,6 +1288,10 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
             CLOSE -> {
                 path.moveTo(18f, 6f); path.lineTo(6f, 18f)
                 path.moveTo(6f, 6f); path.lineTo(18f, 18f)
+            }
+            SEARCH -> {
+                path.addCircle(11f, 11f, 8f, Path.Direction.CW)
+                path.moveTo(21f, 21f); path.lineTo(16.65f, 16.65f)
             }
             ARROW_LEFT -> {
                 path.moveTo(19f, 12f); path.lineTo(5f, 12f)
