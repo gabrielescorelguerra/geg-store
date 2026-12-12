@@ -66,7 +66,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
-import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -434,16 +434,77 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Menu ⋮ do Figma ("Menu ⋮ aberto"): cartão de 232 dp, raio 16, padding vertical 8, itens de 46 dp com ícone 20
+     * + 14 + texto Corpo (14 Medium); sombra 0/10/28 a 22%. Abre logo abaixo da barra, a 14 dp da borda direita,
+     * crescendo do canto do ⋮ (150 ms). Enquanto aberto, o ⋮ ganha um círculo branco a 20%.
+     */
     private fun showMenu(anchor: View) {
-        val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "Buscar novidades")
-        popup.menu.add(0, 3, 1, "Escolher apps")
-        popup.menu.add(0, 2, 2, "Ajustes")
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) { 1 -> reload(); 2 -> showSettings(); 3 -> pickApps() }
-            true
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(0, px(8), 0, px(8))
+        val bg = GradientDrawable().apply { setColor(getColor(R.color.superficie)); cornerRadius = 16 * dp }
+        if (isDark) bg.setStroke(px(1), 0x0FFFFFFF)
+        box.background = bg
+        box.clipToOutline = true
+        // a sombra precisa de espaço em volta do cartão: a janela tem margem e o cartão fica dentro dela
+        val m = px(16)
+        val wrap = FrameLayout(this)
+        wrap.setPadding(m, 0, m, m)
+        wrap.clipToPadding = false
+        wrap.addView(box, FrameLayout.LayoutParams(px(232), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val popup = PopupWindow(wrap, px(232) + 2 * m, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        popup.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        popup.isOutsideTouchable = true
+        popup.animationStyle = 0
+        box.elevation = 14 * dp   // sombra difusa (≈ 0/10/28 a 22% do Figma)
+        if (Build.VERSION.SDK_INT >= 28) {
+            box.outlineAmbientShadowColor = 0x66000000
+            box.outlineSpotShadowColor = 0xCC000000.toInt()
         }
-        popup.show()
+        val items = listOf(
+            Triple("Buscar novidades", Glyph.REFRESH) { reload() },
+            Triple("Escolher apps", Glyph.LIST) { pickApps() },
+            Triple("Ajustes", Glyph.SETTINGS) { showSettings() }
+        )
+        val ink = getColor(R.color.texto)
+        for ((label, glyph, action) in items) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(px(16), 0, px(16), 0)
+            row.background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x1F808080), null,
+                android.graphics.drawable.ColorDrawable(Color.BLACK))
+            row.addView(Glyph(this, glyph, ink), LinearLayout.LayoutParams(px(20), px(20)))
+            val t = TextView(this)
+            t.text = label
+            t.textSize = 14f
+            t.typeface = Fonts.medium
+            t.setTextColor(ink)
+            t.maxLines = 1
+            val tlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            tlp.leftMargin = px(14)
+            row.addView(t, tlp)
+            row.setOnClickListener { popup.dismiss(); action() }
+            box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(46)))
+        }
+        // ⋮ aberto: círculo branco a 20% (30 dp) atrás dos pontos
+        val oldBg = anchor.background
+        val inset = ((anchor.width - 30 * dp) / 2f).toInt().coerceAtLeast(0)
+        anchor.background = android.graphics.drawable.InsetDrawable(
+            GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x33FFFFFF) }, inset)
+        popup.setOnDismissListener { anchor.background = oldBg }
+        val loc = IntArray(2)
+        anchor.getLocationInWindow(loc)
+        val x = resources.displayMetrics.widthPixels - px(14) - px(232) - m
+        val y = loc[1] + anchor.height
+        popup.showAtLocation(anchor, Gravity.TOP or Gravity.START, x, y)
+        box.pivotX = (px(232) - px(22)).toFloat()
+        box.pivotY = 0f
+        box.alpha = 0f; box.scaleX = 0.92f; box.scaleY = 0.92f
+        box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150L).setInterpolator(DecelerateInterpolator()).start()
     }
 
     /** Entrada suave da lista depois de trocar filtro/busca/grupo: fade + deslocamento curto (≈180 ms). */
@@ -2419,6 +2480,8 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
         const val PLUS = 13
         const val LOCK = 14
         const val HISTORY = 15
+        const val LIST = 16
+        const val SETTINGS = 17
     }
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -2505,6 +2568,30 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
                 path.lineTo(7f, 22f); path.quadTo(5f, 22f, 5f, 20f); path.lineTo(5f, 6f)
                 path.moveTo(8f, 6f); path.lineTo(8f, 4f); path.quadTo(8f, 2f, 10f, 2f)
                 path.lineTo(14f, 2f); path.quadTo(16f, 2f, 16f, 4f); path.lineTo(16f, 6f)
+            }
+            LIST -> {
+                for (y in floatArrayOf(6f, 12f, 18f)) {
+                    path.moveTo(8f, y); path.lineTo(21f, y)
+                    path.moveTo(3f, y); path.lineTo(3.01f, y)
+                }
+            }
+            SETTINGS -> {
+                // engrenagem (estilo Lucide): 8 dentes + furo central
+                val n = 8
+                for (i in 0 until n) {
+                    val a0 = Math.toRadians(360.0 * i / n)
+                    // base do dente no raio 7,2 (±22,5°) e topo no raio 9,6 (±11°)
+                    val ang = doubleArrayOf(-22.5, -11.0, 11.0, 22.5)
+                    val rad = doubleArrayOf(7.2, 9.6, 9.6, 7.2)
+                    for (k in 0 until 4) {
+                        val a = a0 + Math.toRadians(ang[k])
+                        val x = (12 + rad[k] * Math.cos(a)).toFloat()
+                        val y = (12 + rad[k] * Math.sin(a)).toFloat()
+                        if (i == 0 && k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                }
+                path.close()
+                path.addCircle(12f, 12f, 3f, Path.Direction.CW)
             }
             REFRESH -> {
                 path.moveTo(21f, 12f)
