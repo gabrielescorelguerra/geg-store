@@ -306,6 +306,9 @@ class MainActivity : Activity() {
         return when (state(app)) { "update" -> "upd"; "ok" -> "ok"; "install" -> "new"; else -> "err" }
     }
 
+    private fun rank(category: String): Int =
+        when (category) { "upd" -> 0; "err" -> 1; "ok" -> 2; "new" -> 3; else -> 4 }
+
     private fun counts(): Map<String, Int> {
         val m = linkedMapOf("all" to apps.size, "upd" to 0, "ok" to 0, "new" to 0, "err" to 0)
         for (a in apps) {
@@ -333,15 +336,25 @@ class MainActivity : Activity() {
             val n = cnt[key] ?: 0
             if (key != "all" && n == 0) continue
             val sel = filter == key
-            val c = TextView(this)
-            c.text = name + " " + n
-            c.textSize = 13f
-            c.typeface = Typeface.DEFAULT_BOLD
+            val fg = if (sel) getColor(R.color.sobre_primaria_suave) else Color.WHITE
+            val c = LinearLayout(this)
+            c.orientation = LinearLayout.HORIZONTAL
             c.gravity = Gravity.CENTER
-            c.setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
-            c.setTextColor(if (sel) getColor(R.color.sobre_primaria_suave) else Color.WHITE)
+            c.setPadding(((if (sel) 10 else 14) * dp).toInt(), 0, (14 * dp).toInt(), 0)
             val chipColor = if (sel) getColor(R.color.primaria_suave) else 0x33FFFFFF
             c.background = GradientDrawable().apply { setColor(chipColor); cornerRadius = 999 * dp }
+            if (sel) {
+                val ilp = LinearLayout.LayoutParams((16 * dp).toInt(), (16 * dp).toInt())
+                ilp.rightMargin = (6 * dp).toInt()
+                c.addView(Glyph(this, Glyph.CHECK, fg), ilp)
+            }
+            val label = TextView(this)
+            label.text = name + " " + n
+            label.textSize = 13f
+            label.typeface = Typeface.DEFAULT_BOLD
+            label.setTextColor(fg)
+            c.addView(label)
+            c.isClickable = true
             c.setOnClickListener {
                 filter = key
                 adapter.notifyDataSetChanged()
@@ -863,10 +876,12 @@ class MainActivity : Activity() {
         private fun recompute() {
             if (filter != "all" && (counts()[filter] ?: 0) == 0) filter = "all"
             val q = norm(query.trim())
-            shown = apps.filter {
+            val matching = apps.filter {
                 (filter == "all" || cat(it) == filter) &&
                     (q.isEmpty() || norm(it.name).contains(q) || norm(it.repo).contains(q))
             }
+            // em "Todos": atualizações, erros, em dia, não instalados (estável dentro de cada grupo)
+            shown = if (filter == "all") matching.sortedBy { rank(cat(it)) } else matching
             strip = filter == "upd" && shown.isNotEmpty()
             emptyMsg = shown.isEmpty() && apps.isNotEmpty()
         }
@@ -1089,16 +1104,22 @@ class MainActivity : Activity() {
             return b
         }
 
+        /** Faixa "N atualizações disponíveis" + botão Atualizar tudo (Figma 4A.2: 68 dp, botão de 147 dp). */
         private fun stripView(): View {
             val n = counts()["upd"] ?: 0
             val row = LinearLayout(this@MainActivity)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
-            row.setPadding(px(16), px(10), px(10), px(10))
+            row.minimumHeight = px(68)
+            row.setPadding(px(16), px(12), px(12), px(12))
             row.background = shape(col(R.color.primaria_suave), 20)
-            val label = n.toString() + (if (n == 1) " atualização" else " atualizações")
-            row.addView(text(label, 14f, col(R.color.sobre_primaria_suave), Typeface.DEFAULT_BOLD), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(actionButton("Atualizar tudo", Glyph.UPLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { updateAll() })
+            val label = if (n == 1) "1 atualização disponível" else n.toString() + " atualizações disponíveis"
+            row.addView(text(label, 15f, col(R.color.sobre_primaria_suave), Typeface.DEFAULT_BOLD, 2), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val b = actionButton("Atualizar tudo", Glyph.UPLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { updateAll() }
+            val blp = LinearLayout.LayoutParams(px(147), px(36))
+            blp.leftMargin = px(10)
+            b.layoutParams = blp
+            row.addView(b)
             val w = FrameLayout(this@MainActivity)
             w.setPadding(px(16), px(5), px(16), px(5))
             w.addView(row)
