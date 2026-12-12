@@ -44,6 +44,7 @@ import android.widget.ImageView
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
@@ -1593,13 +1594,13 @@ class MainActivity : Activity() {
                     if (pickerBusy) return@setOnClickListener
                     pickerBusy = true
                     val target = repo !in selectedSet()
-                    sw.animateTo(target)   // o knob desliza (150 ms) e só então a linha troca de grupo
+                    sw.animateTo(target)   // o knob desliza (200 ms) e a onda se espalha (300 ms); só então a linha troca de grupo
                     ui.postDelayed({
                         pickerBusy = false
                         setSelected(repo, target)
                         refresh()
                         pickerList?.let { animateListIn(it, 0f, 0.6f) }
-                    }, 170L)
+                    }, 330L)
                 }
             }
 
@@ -2088,6 +2089,218 @@ private class BarView(
             canvas.drawPath(path, paint)
         }
         if (frac > 0f && (flattenStart == 0L || t < 1f)) postInvalidateOnAnimation()
+    }
+}
+
+/** Barra reta simples (limite da API nos Ajustes). */
+private class FlatBar(ctx: Context, private val frac: Float, private val track: Int, private val fill: Int) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(canvas: Canvas) {
+        val r = height / 2f
+        paint.color = track
+        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
+        if (frac > 0f) {
+            paint.color = fill
+            canvas.drawRoundRect(0f, 0f, width * frac.coerceIn(0f, 1f), height.toFloat(), r, r, paint)
+        }
+    }
+}
+
+/** Ícones de interface: traço de 2 em grade de 24, pontas arredondadas (estilo Lucide). */
+private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val cutout: Int = 0) : View(ctx) {
+    companion object {
+        const val DOWNLOAD = 0
+        const val UPLOAD = 1
+        const val CHECK = 2
+        const val CLOSE = 3
+        const val REFRESH = 4
+        const val WARN = 5
+        const val CHEVRON_DOWN = 6
+        const val CHEVRON_UP = 7
+        const val EXTERNAL = 8
+        const val COPY = 9
+        const val TRASH = 10
+        const val ARROW_LEFT = 11
+        const val SEARCH = 12
+        const val PLUS = 13
+        const val LOCK = 14
+    }
+
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    init {
+        line.style = Paint.Style.STROKE
+        line.strokeCap = Paint.Cap.ROUND
+        line.strokeJoin = Paint.Join.ROUND
+        line.color = tint
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (kind == WARN) { drawWarn(canvas); return }
+        val s = width / 24f
+        canvas.scale(s, s)
+        line.strokeWidth = 2f
+        path.reset()
+        when (kind) {
+            DOWNLOAD -> {
+                path.moveTo(12f, 17f); path.lineTo(12f, 3f)
+                path.moveTo(6f, 11f); path.lineTo(12f, 17f); path.lineTo(18f, 11f)
+                path.moveTo(19f, 21f); path.lineTo(5f, 21f)
+            }
+            UPLOAD -> {
+                path.moveTo(12f, 7f); path.lineTo(12f, 21f)
+                path.moveTo(6f, 13f); path.lineTo(12f, 7f); path.lineTo(18f, 13f)
+                path.moveTo(5f, 3f); path.lineTo(19f, 3f)
+            }
+            CHECK -> {
+                path.moveTo(20f, 6f); path.lineTo(9f, 17f); path.lineTo(4f, 12f)
+            }
+            CLOSE -> {
+                path.moveTo(18f, 6f); path.lineTo(6f, 18f)
+                path.moveTo(6f, 6f); path.lineTo(18f, 18f)
+            }
+            PLUS -> {
+                path.moveTo(12f, 5f); path.lineTo(12f, 19f)
+                path.moveTo(5f, 12f); path.lineTo(19f, 12f)
+            }
+            LOCK -> {
+                path.addRoundRect(RectF(3f, 11f, 21f, 22f), 2f, 2f, Path.Direction.CW)
+                path.moveTo(7f, 11f); path.lineTo(7f, 7f)
+                path.arcTo(RectF(7f, 2f, 17f, 12f), 180f, 180f, false)
+                path.lineTo(17f, 11f)
+            }
+            SEARCH -> {
+                path.addCircle(11f, 11f, 8f, Path.Direction.CW)
+                path.moveTo(21f, 21f); path.lineTo(16.65f, 16.65f)
+            }
+            ARROW_LEFT -> {
+                path.moveTo(19f, 12f); path.lineTo(5f, 12f)
+                path.moveTo(12f, 19f); path.lineTo(5f, 12f); path.lineTo(12f, 5f)
+            }
+            CHEVRON_DOWN -> {
+                path.moveTo(6f, 9f); path.lineTo(12f, 15f); path.lineTo(18f, 9f)
+            }
+            CHEVRON_UP -> {
+                path.moveTo(18f, 15f); path.lineTo(12f, 9f); path.lineTo(6f, 15f)
+            }
+            EXTERNAL -> {
+                path.moveTo(15f, 3f); path.lineTo(21f, 3f); path.lineTo(21f, 9f)
+                path.moveTo(10f, 14f); path.lineTo(21f, 3f)
+                path.moveTo(18f, 13f); path.lineTo(18f, 19f); path.quadTo(18f, 21f, 16f, 21f)
+                path.lineTo(5f, 21f); path.quadTo(3f, 21f, 3f, 19f); path.lineTo(3f, 8f)
+                path.quadTo(3f, 6f, 5f, 6f); path.lineTo(11f, 6f)
+            }
+            COPY -> {
+                path.addRoundRect(RectF(8f, 8f, 22f, 22f), 2f, 2f, Path.Direction.CW)
+                path.moveTo(4f, 16f); path.quadTo(2f, 16f, 2f, 14f); path.lineTo(2f, 4f)
+                path.quadTo(2f, 2f, 4f, 2f); path.lineTo(14f, 2f); path.quadTo(16f, 2f, 16f, 4f)
+            }
+            TRASH -> {
+                path.moveTo(3f, 6f); path.lineTo(21f, 6f)
+                path.moveTo(19f, 6f); path.lineTo(19f, 20f); path.quadTo(19f, 22f, 17f, 22f)
+                path.lineTo(7f, 22f); path.quadTo(5f, 22f, 5f, 20f); path.lineTo(5f, 6f)
+                path.moveTo(8f, 6f); path.lineTo(8f, 4f); path.quadTo(8f, 2f, 10f, 2f)
+                path.lineTo(14f, 2f); path.quadTo(16f, 2f, 16f, 4f); path.lineTo(16f, 6f)
+            }
+            REFRESH -> {
+                path.moveTo(21f, 12f)
+                path.arcTo(RectF(3f, 3f, 21f, 21f), 0f, 270f, false)
+                path.cubicTo(14.52f, 3f, 16.93f, 4f, 18.74f, 5.74f)
+                path.lineTo(21f, 8f)
+                path.moveTo(21f, 3f); path.lineTo(21f, 8f); path.lineTo(16f, 8f)
+            }
+        }
+        canvas.drawPath(path, line)
+    }
+
+    /** Triângulo de alerta preenchido (grade de 15) com "!" na cor [cutout]. */
+    private fun drawWarn(canvas: Canvas) {
+        val s = width / 15f
+        canvas.scale(s, s)
+        line.style = Paint.Style.FILL_AND_STROKE
+        line.strokeWidth = 2f
+        path.reset()
+        path.moveTo(7.5f, 2.2f); path.lineTo(13.4f, 12.8f); path.lineTo(1.6f, 12.8f); path.close()
+        canvas.drawPath(path, line)
+        val mark = Paint(Paint.ANTI_ALIAS_FLAG)
+        mark.color = cutout
+        mark.style = Paint.Style.STROKE
+        mark.strokeCap = Paint.Cap.ROUND
+        mark.strokeWidth = 1.5f
+        canvas.drawLine(7.5f, 6.2f, 7.5f, 9.0f, mark)
+        canvas.drawPoint(7.5f, 11.0f, mark)
+        line.style = Paint.Style.STROKE
+    }
+}
+
+/**
+ * Interruptor 48 × 28 do DESIGN.md com a ondulação do toque: ao ligar, o knob desliza (200 ms, ease-in-out) e solta uma
+ * onda verde que nasce do centro dele e se espalha pelo trilho com a borda ondulada (6 ondas, amplitude 1 dp → 0),
+ * deixando o trilho verde liso em 300 ms (ease-out). Ao desligar, o verde encolhe de volta para dentro do knob.
+ * Só desenho; o toque é da linha.
+ */
+private class SwitchView(ctx: Context, on: Boolean, private val trackOn: Int, private val trackOff: Int) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clip = Path()
+    private val wave = Path()
+    private val dp = ctx.resources.displayMetrics.density
+    private var knob = if (on) 1f else 0f      // posição do knob (0 = esquerda, 1 = direita)
+    private var spread = if (on) 1f else 0f    // quanto do trilho já está verde (0 = nada, 1 = tudo)
+
+    fun animateTo(on: Boolean) {
+        val k = ValueAnimator.ofFloat(knob, if (on) 1f else 0f)
+        k.duration = 200L
+        k.interpolator = AccelerateDecelerateInterpolator()
+        k.addUpdateListener { a ->
+            knob = a.animatedValue as Float
+            invalidate()
+        }
+        val s = ValueAnimator.ofFloat(spread, if (on) 1f else 0f)
+        s.duration = 300L
+        s.interpolator = DecelerateInterpolator()
+        s.addUpdateListener { a ->
+            spread = a.animatedValue as Float
+            invalidate()
+        }
+        k.start()
+        s.start()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val r = h / 2f
+        paint.style = Paint.Style.FILL
+        paint.color = trackOff
+        canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
+        val cx = r + (w - h) * knob
+        if (spread >= 1f) {
+            paint.color = trackOn
+            canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
+        } else if (spread > 0f) {
+            clip.reset()
+            clip.addRoundRect(RectF(0f, 0f, w, h), r, r, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clip)
+            val radius = spread * (maxOf(cx, w - cx) + h)
+            val amp = dp * (1f - spread)
+            wave.reset()
+            val steps = 90
+            for (i in 0..steps) {
+                val ang = 2.0 * Math.PI * i / steps
+                val rr = maxOf(radius + amp * Math.sin(6.0 * ang).toFloat(), 0f)
+                val x = cx + (rr * Math.cos(ang)).toFloat()
+                val y = r + (rr * Math.sin(ang)).toFloat()
+                if (i == 0) wave.moveTo(x, y) else wave.lineTo(x, y)
+            }
+            wave.close()
+            paint.color = trackOn
+            canvas.drawPath(wave, paint)
+            canvas.restore()
+        }
+        paint.color = Color.WHITE
+        canvas.drawCircle(cx, r, r - h * 0.14f, paint)
     }
 }
 
