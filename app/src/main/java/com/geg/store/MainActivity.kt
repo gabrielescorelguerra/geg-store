@@ -11,9 +11,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -87,6 +89,9 @@ class CardRefs(
 /** Progresso de download: pct -1 = ainda sem tamanho conhecido. */
 data class Prog(val pct: Int, val done: Long, val total: Long)
 
+/** HTTP 403/429 com X-RateLimit-Remaining: 0; [resetAt] = epoch (s) em que o limite renova. */
+class RateLimitException(val resetAt: Long) : RuntimeException("HTTP 403")
+
 /** Lançada na thread de download quando o usuário toca em Cancelar. */
 class Canceled : Exception()
 
@@ -114,6 +119,7 @@ class MainActivity : Activity() {
     private var statusTop = 0
     private var inSettings = false
     private var inPicker = false
+    private val installing = mutableSetOf<String>()             // repos cujo instalador foi aberto (checa ao voltar)
     private var pickerList: ListView? = null
     private var pickerBusy = false                              // interruptor animando (ignora toques)
     private val repoTagFailAt = mutableMapOf<String, Long>()    // quando a consulta falhou (para tentar de novo)
@@ -329,6 +335,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (apps.isNotEmpty()) adapter.notifyDataSetChanged() // reavalia o que foi instalado
+        if (installing.isNotEmpty()) {
+            // dá um tempo para o sistema registrar a instalação antes de decidir que foi cancelada
+            val repos = installing.toList()
+            installing.clear()
+            ui.postDelayed({ repos.forEach { checkInstalled(it) }; adapter.notifyDataSetChanged() }, 1500L)
+        }
         nextInQueue()                                          // segue a fila do Atualizar tudo
     }
 
@@ -592,6 +604,43 @@ class MainActivity : Activity() {
             return v
         }
 
+        fun divider(): View {
+            val v = View(this)
+            v.setBackgroundColor((col(R.color.contorno) and 0x00FFFFFF) or (179 shl 24))
+            return v
+        }
+        fun dividerLp(): LinearLayout.LayoutParams {
+            val l = LinearLayout.LayoutParams(match, px(1))
+            l.leftMargin = px(16); l.rightMargin = px(16)
+            return l
+        }
+        /** Linha com interruptor ligada a uma preferência booleana. */
+        fun switchRow(title: String, sub: String?, key: String, def: Boolean, onChange: ((Boolean) -> Unit)? = null): View {
+            val r = row()
+            val left = LinearLayout(this)
+            left.orientation = LinearLayout.VERTICAL
+            left.addView(tv(title, 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+            if (sub != null) {
+                val s2 = tv(sub, 13f, col(R.color.texto_2), medium)
+                s2.setPadding(0, px(2), 0, 0)
+                left.addView(s2)
+            }
+            r.addView(left, LinearLayout.LayoutParams(0, wrap, 1f))
+            var on = prefs.getBoolean(key, def)
+            val sw = SwitchView(this, on, col(R.color.primaria), col(R.color.trilho))
+            val slp = LinearLayout.LayoutParams(px(48), px(28))
+            slp.leftMargin = px(12)
+            r.addView(sw, slp)
+            r.isClickable = true
+            r.setOnClickListener {
+                on = !on
+                sw.animateTo(on)
+                prefs.edit().putBoolean(key, on).apply()
+                if (onChange != null) onChange(on)
+            }
+            return r
+        }
+
         val page = LinearLayout(this)
         page.orientation = LinearLayout.VERTICAL
         page.setPadding(px(16), statusTop, px(16), px(24))
@@ -640,7 +689,44 @@ class MainActivity : Activity() {
             tokenRow.addView(pill("Adicionar") { askToken() })
         }
         gh.addView(tokenRow)
+
+        // limite da API (GET /rate_limit não conta no próprio limite)
+        gh.addView(divider(), dividerLp())
+        val rateRow = LinearLayout(this)
+        rateRow.orientation = LinearLayout.VERTICAL
+        rateRow.setPadding(px(16), px(12), px(16), px(16))
+        rateRow.addView(tv("Limite da API", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        val rateSub = tv("Consultando…", 13f, col(R.color.texto_2), medium)
+        rateSub.setPadding(0, px(2), 0, 0)
+        rateRow.addView(rateSub)
+        val rateBox = FrameLayout(this)
+        rateBox.addView(FlatBar(this, 0f, col(R.color.trilho), col(R.color.primaria)), FrameLayout.LayoutParams(match, px(6)))
+        val rateLp = LinearLayout.LayoutParams(match, px(6))
+        rateLp.topMargin = px(10)
+        rateRow.addView(rateBox, rateLp)
+        gh.addView(rateRow)
         page.addView(gh)
+        pool.execute {
+            try {
+                val core = JSONObject(httpText("https://api.github.com/rate_limit", token.ifEmpty { null }))
+                    .getJSONObject("resources").getJSONObject("core")
+                val limit = core.getInt("limit")
+                val remaining = core.getInt("remaining")
+                val reset = core.getLong("reset")
+                ui.post {
+                    if (inSettings) {
+                        val br = Locale("pt", "BR")
+                        rateSub.text = String.format(br, "%,d", remaining) + " de " + String.format(br, "%,d", limit) +
+                            " restantes · renova às " + fmtDate(reset * 1000L, "HH:mm")
+                        rateBox.removeAllViews()
+                        val frac = if (limit > 0) remaining / limit.toFloat() else 0f
+                        rateBox.addView(FlatBar(this, frac, col(R.color.trilho), col(R.color.primaria)), FrameLayout.LayoutParams(match, px(6)))
+                    }
+                }
+            } catch (e: Exception) {
+                ui.post { rateSub.text = "Não foi possível consultar" }
+            }
+        }
 
         // Aparência · tema
         page.addView(section("Aparência", false))
@@ -666,6 +752,74 @@ class MainActivity : Activity() {
         themeRow.addView(seg)
         look.addView(themeRow)
         page.addView(look)
+
+        // Armazenamento
+        page.addView(section("Armazenamento", false))
+        val store = group()
+        val files = File(cacheDir, "apks").listFiles()?.filter { it.isFile }.orEmpty()
+        val bytes = files.sumOf { it.length() }
+        val storeRow = row()
+        val storeLeft = LinearLayout(this)
+        storeLeft.orientation = LinearLayout.VERTICAL
+        storeLeft.addView(tv("APKs baixados", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        val storeText = if (files.isEmpty()) "nenhum arquivo"
+            else files.size.toString() + (if (files.size == 1) " arquivo" else " arquivos") + " · " + mb(bytes)
+        val storeSub = tv(storeText, 13f, col(R.color.texto_2), medium)
+        storeSub.setPadding(0, px(2), 0, 0)
+        storeLeft.addView(storeSub)
+        storeRow.addView(storeLeft, LinearLayout.LayoutParams(0, wrap, 1f))
+        if (files.isNotEmpty()) {
+            storeRow.addView(pill("Limpar") {
+                files.forEach { it.delete() }
+                showSettings()
+            })
+        }
+        store.addView(storeRow)
+        store.addView(divider(), dividerLp())
+        store.addView(switchRow("Apagar APK depois de instalar", null, "delete_after", true))
+        page.addView(store)
+
+        // Sobre
+        page.addView(section("Sobre", false))
+        val about = group()
+        val verName = try { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() } catch (e: Exception) { "" }
+        val aboutRow = row()
+        aboutRow.isClickable = true
+        aboutRow.setOnClickListener { openUrl("https://github.com/geg-labs/geg-store") }
+        val ico = ImageView(this)
+        ico.setImageDrawable(packageManager.getApplicationIcon(packageName))
+        ico.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, 10 * dp) }
+        }
+        ico.clipToOutline = true
+        val icoLp = LinearLayout.LayoutParams(px(40), px(40))
+        icoLp.rightMargin = px(12)
+        aboutRow.addView(ico, icoLp)
+        val aboutLeft = LinearLayout(this)
+        aboutLeft.orientation = LinearLayout.VERTICAL
+        aboutLeft.addView(tv("GEG Store " + verName, 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        val aboutSub = tv("geg-labs/geg-store", 13f, col(R.color.texto_2), medium)
+        aboutSub.setPadding(0, px(2), 0, 0)
+        aboutLeft.addView(aboutSub)
+        aboutRow.addView(aboutLeft, LinearLayout.LayoutParams(0, wrap, 1f))
+        aboutRow.addView(Glyph(this, Glyph.EXTERNAL, col(R.color.texto_2)), LinearLayout.LayoutParams(px(18), px(18)))
+        about.addView(aboutRow)
+        about.addView(divider(), dividerLp())
+        val listRow = row()
+        listRow.isClickable = true
+        listRow.setOnClickListener { pickApps() }
+        val listLeft = LinearLayout(this)
+        listLeft.orientation = LinearLayout.VERTICAL
+        listLeft.addView(tv("Lista de apps", 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+        val listSub = tv("apps.json (main) · " + fixed.size + " fixos + " + selectedSet().size + " escolhidos", 13f, col(R.color.texto_2), medium)
+        listSub.setPadding(0, px(2), 0, 0)
+        listLeft.addView(listSub)
+        listRow.addView(listLeft, LinearLayout.LayoutParams(0, wrap, 1f))
+        val chev = Glyph(this, Glyph.CHEVRON_DOWN, col(R.color.texto_2))
+        chev.rotation = -90f
+        listRow.addView(chev, LinearLayout.LayoutParams(px(18), px(18)))
+        about.addView(listRow)
+        page.addView(about)
 
         val scroll = ScrollView(this)
         scroll.isFillViewport = true
@@ -1068,6 +1222,9 @@ class MainActivity : Activity() {
     private fun describe(e: Exception, pct: Int = -1): String {
         val m = e.message.orEmpty()
         return when {
+            e is RateLimitException ->
+                if (e.resetAt > 0L) "Limite do GitHub atingido · libera às " + fmtDate(e.resetAt * 1000L, "HH:mm")
+                else "Limite do GitHub atingido"
             e is java.net.UnknownHostException || e is java.net.ConnectException -> "Sem internet"
             e is java.net.SocketTimeoutException ->
                 if (pct in 0..99) "Download parou em $pct% · tempo esgotado" else "Tempo esgotado"
@@ -1095,7 +1252,12 @@ class MainActivity : Activity() {
             if (code in 300..399) {
                 u = URL(URL(u), c.getHeaderField("Location")).toString(); c.disconnect()
             } else {
-                if (code !in 200..299) throw RuntimeException("HTTP $code")
+                if (code !in 200..299) {
+                    if ((code == 403 || code == 429) && c.getHeaderField("X-RateLimit-Remaining") == "0") {
+                        throw RateLimitException(c.getHeaderField("X-RateLimit-Reset")?.toLongOrNull() ?: 0L)
+                    }
+                    throw RuntimeException("HTTP $code")
+                }
                 return c
             }
         }
@@ -1122,6 +1284,9 @@ class MainActivity : Activity() {
             val (tag, t) = p.split("|")
             if (info.lastUpdateTime > t.toLong()) {
                 prefs.edit().putString("tag_${app.repo}", tag).remove("pending_${app.repo}").apply()
+                if (prefs.getBoolean("delete_after", true)) {
+                    File(cacheDir, "apks/" + app.repo.replace("/", "_") + ".apk").delete()
+                }
             }
         }
         val v = info.versionName.orEmpty()
@@ -1141,7 +1306,7 @@ class MainActivity : Activity() {
         pool.execute {
             var last = -2
             try {
-                val dir = File(cacheDir, "apks").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                val dir = File(cacheDir, "apks").apply { mkdirs(); if (prefs.getBoolean("delete_after", true)) listFiles()?.forEach { it.delete() } }
                 val out = File(dir, app.repo.replace("/", "_") + ".apk")
                 val t = token.ifEmpty { null }
                 val c = if (t != null) open(rel.apiUrl, t, "application/octet-stream") else open(rel.publicUrl, null, null)
@@ -1165,6 +1330,9 @@ class MainActivity : Activity() {
                 }
                 val pkgInfo = packageManager.getPackageArchiveInfo(out.path, 0) ?: throw RuntimeException("APK inválido")
                 prefs.edit().putString("pkg_${app.repo}", pkgInfo.packageName).apply()
+                if (installedInfo(pkgInfo.packageName) != null && differentSignature(out, pkgInfo.packageName)) {
+                    throw RuntimeException("Assinatura diferente · desinstale antes")
+                }
                 ui.post { progress.remove(app.repo); errMeta.remove(app.repo); adapter.notifyDataSetChanged(); install(app, rel, out) }
             } catch (e: Canceled) {
                 ui.post { progress.remove(app.repo); canceled.remove(app.repo); adapter.notifyDataSetChanged() }
@@ -1185,9 +1353,36 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun signatures(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val arr = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures
+        return arr?.map { it.toCharsString() }?.toSet().orEmpty()
+    }
+
+    /** true se o APK baixado e o app instalado têm assinaturas diferentes (o Android recusaria a atualização). */
+    @Suppress("DEPRECATION")
+    private fun differentSignature(file: File, pkg: String): Boolean {
+        val flag = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val installedSigs = try { signatures(packageManager.getPackageInfo(pkg, flag)) } catch (e: Exception) { return false }
+        val archiveSigs = signatures(packageManager.getPackageArchiveInfo(file.path, flag))
+        return installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() && installedSigs != archiveSigs
+    }
+
+    /** Ao voltar do instalador: se o app não foi atualizado, o usuário cancelou. */
+    private fun checkInstalled(repo: String) {
+        val app = apps.firstOrNull { it.repo == repo } ?: return
+        val before = prefs.getString("pending_$repo", null)?.substringAfter('|')?.toLongOrNull() ?: return
+        val info = installedInfo(pkgOf(app))
+        if (info == null || info.lastUpdateTime <= before) {
+            fail(repo, "Instalação cancelada", releases[repo]?.publicUrl.orEmpty(), "Instalador fechado sem atualizar o app")
+        }
+    }
+
     private fun install(app: AppEntry, rel: Release, file: File) {
         val last = installedInfo(pkgOf(app))?.lastUpdateTime ?: 0L
         prefs.edit().putString("pending_${app.repo}", "${rel.tag}|$last").apply()
+        installing.add(app.repo)
         val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
         startActivity(Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -1523,6 +1718,11 @@ class MainActivity : Activity() {
             val ml = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             ml.topMargin = px(6)
             b.addView(text(msg, 14f, col(R.color.texto), medium, 0), ml)
+            if (msg.startsWith("Limite do GitHub") && token.isEmpty()) {
+                val hl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                hl.topMargin = px(4)
+                b.addView(text("Dica: adicione um token em Ajustes para ter 5.000 consultas por hora.", 12f, col(R.color.texto_2), medium, 0), hl)
+            }
             if (meta != null) {
                 val ul = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 ul.topMargin = px(4)
@@ -1888,6 +2088,20 @@ private class BarView(
             canvas.drawPath(path, paint)
         }
         if (frac > 0f && (flattenStart == 0L || t < 1f)) postInvalidateOnAnimation()
+    }
+}
+
+/** Barra reta simples (limite da API nos Ajustes). */
+private class FlatBar(ctx: Context, private val frac: Float, private val track: Int, private val fill: Int) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(canvas: Canvas) {
+        val r = height / 2f
+        paint.color = track
+        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
+        if (frac > 0f) {
+            paint.color = fill
+            canvas.drawRoundRect(0f, 0f, width * frac.coerceIn(0f, 1f), height.toFloat(), r, r, paint)
+        }
     }
 }
 
