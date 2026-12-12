@@ -26,7 +26,7 @@ Loja pessoal de APKs para Android. Lista apps cujas **GitHub Releases** têm um 
 ## Regras ao mexer aqui
 - Mantenha tudo em views programáticas; não adicionar bibliotecas sem necessidade.
 - Não há como compilar no ambiente do Claude (sem Android SDK); a validação é o build do GitHub Actions. Sempre peça/leia o log do Actions em vez de presumir que compila.
-- O repo `gabrielescorelguerra/geg-store` vai ser movido para a organização `geg-labs`: ao mover, atualizar `APPS_URL` e `OWNER` em `MainActivity.kt` e o repo da própria loja no `apps.json` (ver `docs/MIGRACAO-GEG-LABS.md`).
+- O repo agora é **`geg-labs/geg-store`** (migrado de `gabrielescorelguerra/geg-store`). `APPS_URL` e o repo da loja no `apps.json` já apontam para o novo endereço; `OWNERS` em `MainActivity.kt` lista os donos que aparecem em *Escolher apps* (`geg-labs` e `gabrielescorelguerra`). Ver `docs/MIGRACAO-GEG-LABS.md`.
 - Commits e pushes: só na `main` quando o usuário pedir; não abrir PR sem pedido.
 
 ## Documentos

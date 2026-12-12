@@ -61,8 +61,8 @@ class MainActivity : Activity() {
 
     companion object {
         // Lista de apps buscada daqui (editar apps.json no GitHub não exige recompilar a loja).
-        const val OWNER = "gabrielescorelguerra"
-        const val APPS_URL = "https://raw.githubusercontent.com/gabrielescorelguerra/geg-store/main/apps.json"
+        val OWNERS = listOf("geg-labs", "gabrielescorelguerra")
+        const val APPS_URL = "https://raw.githubusercontent.com/geg-labs/geg-store/main/apps.json"
     }
 
     private val ui = Handler(Looper.getMainLooper())
@@ -126,18 +126,26 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Carregando repositórios…", Toast.LENGTH_SHORT).show()
         pool.execute {
             try {
-                val url = if (token.isNotEmpty()) "https://api.github.com/user/repos?per_page=100&affiliation=owner"
-                          else "https://api.github.com/users/$OWNER/repos?per_page=100"
-                val arr = JSONArray(httpText(url, token.ifEmpty { null }))
-                val repos = (0 until arr.length()).map { arr.getJSONObject(it).getString("full_name") }
-                    .filter { it.startsWith("$OWNER/") }.sorted()
+                // com token: tudo que o usuário acessa (inclui privados e da organização); sem token: repos públicos de cada dono
+                val names = mutableSetOf<String>()
+                val urls = if (token.isNotEmpty())
+                    listOf("https://api.github.com/user/repos?affiliation=owner,collaborator,organization_member&per_page=100")
+                else OWNERS.map { "https://api.github.com/users/$it/repos?per_page=100" }
+                for (base in urls) {
+                    for (page in 1..3) {
+                        val arr = JSONArray(httpText("$base&page=$page", token.ifEmpty { null }))
+                        for (i in 0 until arr.length()) names.add(arr.getJSONObject(i).getString("full_name"))
+                        if (arr.length() < 100) break
+                    }
+                }
+                val repos = names.filter { n -> OWNERS.any { n.startsWith("$it/") } }.sorted()
                 val fixed = apps.map { it.repo }.toSet()
                 val sel = prefs.getStringSet("selected", emptySet()).orEmpty().toMutableSet()
                 ui.post {
                     val checked = BooleanArray(repos.size) { repos[it] in sel }
                     AlertDialog.Builder(this)
                         .setTitle("Quais apps mostrar?")
-                        .setMultiChoiceItems(repos.map { it.substringAfter('/') }.toTypedArray(), checked) { _, i, on ->
+                        .setMultiChoiceItems(repos.toTypedArray(), checked) { _, i, on ->
                             if (on) sel.add(repos[i]) else sel.remove(repos[i])
                         }
                         .setPositiveButton("OK") { _, _ ->
