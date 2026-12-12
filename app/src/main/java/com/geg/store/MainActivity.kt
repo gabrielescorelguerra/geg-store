@@ -236,6 +236,7 @@ class MainActivity : Activity() {
 
         // 1) gradiente: 12 + barra (44) + 20 + chips (36) + 24 de respiro + 40 que os cartões sobrepõem (212 no desenho)
         val header = HeaderView(this)
+        header.topInset = top
         headerView = header
         headerBase = top + (176 * dp).toInt()
         root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, headerBase))
@@ -2750,11 +2751,26 @@ class HeaderView(context: Context) : View(context) {
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
         color = Color.WHITE
     }
     private val path = Path()
     private val speeds = floatArrayOf(1f, 0.7f, 1.3f)
-    private val alphas = intArrayOf(26, 20, 16)
+
+    /**
+     * "Padrão orgânico" do Figma (frame de 412 × 212, barra de status de 36): pontos x0,y0 e depois trios de controle
+     * de curvas cúbicas, em dp. Faixas grossas de pontas redondas em branco a 9%, 8% e 7%.
+     */
+    private val curves = arrayOf(
+        floatArrayOf(-30f, 70f, 40f, 20f, 100f, 120f, 180f, 70f, 260f, 20f, 320f, 0f, 440f, 70f),
+        floatArrayOf(200f, 186f, 260f, 126f, 320f, 226f, 440f, 146f),
+        floatArrayOf(-20f, 176f, 40f, 136f, 80f, 206f, 140f, 166f)
+    )
+    private val widths = floatArrayOf(34f, 34f, 30f)
+    private val alphas = intArrayOf(23, 20, 18)
+
+    /** Altura real da barra de status, para alinhar o desenho (feito com 36 dp) em qualquer aparelho. */
+    var topInset = 0
     private var t = 0f
     private var anim: ValueAnimator? = null
     private val clip = Rect()
@@ -2813,24 +2829,27 @@ class HeaderView(context: Context) : View(context) {
         canvas.clipRect(clip)
         grad.setBounds(0, 0, w, height)
         grad.draw(canvas)
-        line.strokeWidth = 1.5f * dp
-        for (i in 0 until 3) {
+        // x acompanha a largura (desenho de 412 dp); y em dp, deslocado pela barra de status real
+        val sx = w / (412f * dp)
+        val oy = topInset - 36f * dp
+        for (i in curves.indices) {
             var dx = 16f * dp * Math.sin(2.0 * Math.PI * t * speeds[i]).toFloat()
             if (busy) dx += 8f * dp * Math.sin(2.0 * Math.PI * (System.currentTimeMillis() % 1200L) / 1200.0 + i).toFloat()
-            line.alpha = alphas[i]
-            val base = height * (0.38f + 0.22f * i)
-            val amp = (22f + 8f * i) * dp * boost
-            val len = (w + 48f * dp) / (1.6f + 0.5f * i)
+            val c = curves[i]
+            // ao puxar, a curva fica mais alta (até 1,7×) em torno da linha de base e sobe um pouco
+            val base = (c[1] + c[c.size - 1]) / 2f
+            val lift = (boost - 1f) * 24f
+            fun X(k: Int) = c[k] * dp * sx + dx
+            fun Y(k: Int) = (base + (c[k] - base) * boost - lift) * dp + oy
             path.reset()
-            var x = -24f * dp
-            path.moveTo(x + dx, base)
-            var up = true
-            while (x < w + 24f * dp) {
-                val nx = x + len / 2f
-                path.cubicTo(x + len / 6f + dx, base + (if (up) -amp else amp), nx - len / 6f + dx, base + (if (up) -amp else amp), nx + dx, base)
-                x = nx
-                up = !up
+            path.moveTo(X(0), Y(1))
+            var k = 2
+            while (k + 5 < c.size) {
+                path.cubicTo(X(k), Y(k + 1), X(k + 2), Y(k + 3), X(k + 4), Y(k + 5))
+                k += 6
             }
+            line.strokeWidth = widths[i] * dp
+            line.alpha = alphas[i]
             canvas.drawPath(path, line)
         }
         canvas.restore()
