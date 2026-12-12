@@ -2,7 +2,9 @@ package com.geg.store
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -15,16 +17,18 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.ProgressBar
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -41,6 +45,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /** Um app listado em apps.json. */
@@ -48,6 +54,12 @@ data class AppEntry(val name: String, val repo: String, val pkg: String = "", va
 
 /** Última release do GitHub que contém um .apk. */
 data class Release(val tag: String, val publicUrl: String, val apiUrl: String, val size: Long)
+
+/** Progresso de download: pct -1 = ainda sem tamanho conhecido. */
+data class Prog(val pct: Int, val done: Long, val total: Long)
+
+/** Lançada na thread de download quando o usuário toca em Cancelar. */
+class Canceled : Exception()
 
 class MainActivity : Activity() {
 
@@ -64,7 +76,8 @@ class MainActivity : Activity() {
     private val errors = mutableMapOf<String, String>()
     private val icons = mutableMapOf<String, Drawable>()      // ícones baixados do repo
     private val iconTried = mutableSetOf<String>()
-    private val progress = mutableMapOf<String, Int>()        // -1 = indeterminado
+    private val progress = mutableMapOf<String, Prog>()
+    private val canceled = ConcurrentHashMap.newKeySet<String>() // downloads que o usuário cancelou
     private lateinit var adapter: Adapter
     private val prefs by lazy { getSharedPreferences("store", MODE_PRIVATE) }
     private val token get() = prefs.getString("token", "").orEmpty()
@@ -256,11 +269,33 @@ class MainActivity : Activity() {
             ui.post {
                 releases[app.repo] = found
                 loadRemoteIcon(app)
-                if (found == null) errors[app.repo] = "Nenhuma release com .apk"
+                if (found == null) errors[app.repo] = "Release sem APK"
                 adapter.notifyDataSetChanged()
             }
         } catch (e: Exception) {
-            ui.post { errors[app.repo] = "Erro: ${e.message}"; adapter.notifyDataSetChanged() }
+            ui.post { errors[app.repo] = describe(e); adapter.notifyDataSetChanged() }
+        }
+    }
+
+    /** Repetir: baixa de novo se já há release; senão busca a release outra vez. */
+    private fun retry(app: AppEntry) {
+        if (releases[app.repo] != null) { download(app); return }
+        errors.remove(app.repo); releases.remove(app.repo); adapter.notifyDataSetChanged()
+        pool.execute { fetchRelease(app) }
+    }
+
+    /** Mensagem curta para o usuário (catálogo do DESIGN.md). */
+    private fun describe(e: Exception, pct: Int = -1): String {
+        val m = e.message.orEmpty()
+        return when {
+            e is java.net.UnknownHostException || e is java.net.ConnectException -> "Sem internet"
+            e is java.net.SocketTimeoutException ->
+                if (pct in 0..99) "Download parou em $pct% · tempo esgotado" else "Tempo esgotado"
+            m == "HTTP 404" -> "Release não encontrada"
+            m == "HTTP 403" || m == "HTTP 429" -> "Limite do GitHub atingido"
+            m.startsWith("HTTP") -> "Erro $m"
+            m.isNotEmpty() -> m
+            else -> e.javaClass.simpleName
         }
     }
 
@@ -321,35 +356,41 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             return
         }
-        progress[app.repo] = -1; adapter.notifyDataSetChanged()
+        errors.remove(app.repo); canceled.remove(app.repo)
+        progress[app.repo] = Prog(-1, 0L, rel.size); adapter.notifyDataSetChanged()
         pool.execute {
+            var last = -2
             try {
                 val dir = File(cacheDir, "apks").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
                 val out = File(dir, app.repo.replace("/", "_") + ".apk")
                 val t = token.ifEmpty { null }
                 val c = if (t != null) open(rel.apiUrl, t, "application/octet-stream") else open(rel.publicUrl, null, null)
                 val total = if (c.contentLengthLong > 0) c.contentLengthLong else rel.size
-                var done = 0L; var last = -2
+                var done = 0L
                 c.inputStream.use { inp ->
                     out.outputStream().use { o ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
+                            if (canceled.contains(app.repo)) throw Canceled()
                             val n = inp.read(buf); if (n < 0) break
                             o.write(buf, 0, n); done += n
                             val pct = if (total > 0) (done * 100 / total).toInt() else -1
-                            if (pct != last) { last = pct; ui.post { progress[app.repo] = pct; adapter.notifyDataSetChanged() } }
+                            if (pct != last) {
+                                last = pct
+                                val pg = Prog(pct, done, total)
+                                ui.post { progress[app.repo] = pg; adapter.notifyDataSetChanged() }
+                            }
                         }
                     }
                 }
-                packageManager.getPackageArchiveInfo(out.path, 0)?.packageName?.let {
-                    prefs.edit().putString("pkg_${app.repo}", it).apply()
-                }
+                val pkgInfo = packageManager.getPackageArchiveInfo(out.path, 0) ?: throw RuntimeException("APK inválido")
+                prefs.edit().putString("pkg_${app.repo}", pkgInfo.packageName).apply()
                 ui.post { progress.remove(app.repo); adapter.notifyDataSetChanged(); install(app, rel, out) }
+            } catch (e: Canceled) {
+                ui.post { progress.remove(app.repo); canceled.remove(app.repo); adapter.notifyDataSetChanged() }
             } catch (e: Exception) {
-                ui.post {
-                    progress.remove(app.repo); adapter.notifyDataSetChanged()
-                    Toast.makeText(this, "Falha no download: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                val msg = describe(e, last)
+                ui.post { progress.remove(app.repo); errors[app.repo] = msg; adapter.notifyDataSetChanged() }
             }
         }
     }
@@ -381,6 +422,12 @@ class MainActivity : Activity() {
 
     // ---------- lista ----------
 
+    private val isDark get() =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun mbNum(bytes: Long) = String.format(Locale("pt", "BR"), "%.1f", bytes / 1048576.0)
+    private fun mb(bytes: Long) = if (bytes > 0) mbNum(bytes) + " MB" else "APK"
+
     private inner class Adapter : BaseAdapter() {
         override fun getCount() = apps.size
         override fun getItem(i: Int) = apps[i]
@@ -390,89 +437,229 @@ class MainActivity : Activity() {
         private fun px(v: Int) = (v * dp).toInt()
         private fun col(id: Int) = getColor(id)
         private fun shape(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius * dp }
+        private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
-        private fun iconView(app: AppEntry): View {
+        private fun text(t: String, size: Float, color: Int, face: Typeface): TextView {
+            val v = TextView(this@MainActivity)
+            v.text = t; v.textSize = size; v.setTextColor(color); v.typeface = face
+            v.maxLines = 1; v.ellipsize = android.text.TextUtils.TruncateAt.END
+            return v
+        }
+
+        private fun iconView(app: AppEntry, loading: Boolean): View {
             val size = px(52)
-            val drawable: Drawable? = try { packageManager.getApplicationIcon(pkgOf(app).ifEmpty { "-" }) }
+            val drawable: Drawable? = if (loading) null else try { packageManager.getApplicationIcon(pkgOf(app).ifEmpty { "-" }) }
                 catch (e: Exception) { icons[app.repo] }
             val box = FrameLayout(this@MainActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(size, size).also { it.rightMargin = px(14) }
                 outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, 13 * dp) }
+                    override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, 14 * dp) }
                 }
                 clipToOutline = true
             }
-            if (drawable != null) {
+            if (loading) {
+                box.background = shape(col(R.color.esqueleto), 14)
+            } else if (drawable != null) {
                 box.addView(ImageView(this@MainActivity).apply { setImageDrawable(drawable); scaleType = ImageView.ScaleType.FIT_CENTER })
             } else {
                 val hue = ((app.name.hashCode() % 360) + 360) % 360
-                box.background = shape(android.graphics.Color.HSVToColor(floatArrayOf(hue.toFloat(), 0.55f, 0.80f)), 13)
+                box.background = shape(Color.HSVToColor(floatArrayOf(hue.toFloat(), 0.55f, 0.80f)), 14)
                 box.addView(TextView(this@MainActivity).apply {
                     text = app.name.firstOrNull()?.uppercase() ?: "?"
-                    textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFFFFFFFF.toInt()); gravity = Gravity.CENTER
+                    textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                 }, FrameLayout.LayoutParams(-1, -1))
             }
             return box
+        }
+
+        /** Botão em pílula, sempre com 132 dp; [glyph] < 0 = sem ícone (esqueleto). */
+        private fun actionButton(label: String, glyph: Int, bg: Int, fg: Int, onClick: (() -> Unit)?): View {
+            val b = LinearLayout(this@MainActivity)
+            b.orientation = LinearLayout.HORIZONTAL
+            b.gravity = Gravity.CENTER
+            val lp = LinearLayout.LayoutParams(px(132), px(36))
+            lp.leftMargin = px(10)
+            b.layoutParams = lp
+            val base = shape(bg, 999)
+            if (onClick != null) {
+                b.background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x33808080), base, shape(Color.BLACK, 999))
+                b.isClickable = true
+                b.setOnClickListener { onClick() }
+            } else {
+                b.background = base
+            }
+            if (glyph >= 0) {
+                b.addView(Glyph(this@MainActivity, glyph, fg), LinearLayout.LayoutParams(px(16), px(16)))
+                val t = text(label, 14f, fg, Typeface.DEFAULT_BOLD)
+                val tlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                tlp.leftMargin = px(6)
+                b.addView(t, tlp)
+            }
+            return b
         }
 
         override fun getView(i: Int, convert: View?, parent: ViewGroup): View {
             val app = apps[i]
             val st = state(app)
             val rel = releases[app.repo]
-            val installed = installedInfo(pkgOf(app))?.versionName
             val pr = progress[app.repo]
-
-            val (status, statusColor) = when {
-                pr != null -> (if (pr >= 0) "Baixando… $pr%" else "Preparando…") to col(R.color.primaria)
-                errors[app.repo] != null -> errors[app.repo]!! to col(R.color.erro)
-                !releases.containsKey(app.repo) -> "Carregando…" to col(R.color.texto_2)
-                st == "install" -> "Não instalado · ${rel?.tag}" to col(R.color.texto_2)
-                st == "update" -> "Nova versão ${rel?.tag} (instalada: $installed)" to col(R.color.primaria)
-                st == "ok" -> "Atualizado · ${rel?.tag}" to col(R.color.primaria)
-                else -> "Sem release" to col(R.color.texto_2)
-            }
+            val err = errors[app.repo]
+            val loading = pr == null && err == null && !releases.containsKey(app.repo)
 
             val info = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            info.addView(TextView(this@MainActivity).apply {
-                text = app.name; textSize = 16f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(col(R.color.texto)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-            })
-            info.addView(TextView(this@MainActivity).apply {
-                text = status; textSize = 13f; setTextColor(statusColor); setPadding(0, px(2), 0, 0)
-            })
+            info.addView(text(app.name, 16f, col(R.color.texto), Typeface.DEFAULT_BOLD))
+
+            val second = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            }
+            val button: View
+            when {
+                pr != null -> {
+                    val line = if (pr.pct >= 0) "${pr.pct}% · ${mbNum(pr.done)} de ${mb(pr.total)}" else "Preparando…"
+                    second.addView(text(line, 13f, col(R.color.sobre_primaria_suave), medium))
+                    button = actionButton("Cancelar", Glyph.CLOSE, col(R.color.neutro_tonal), col(R.color.texto)) { canceled.add(app.repo) }
+                }
+                err != null -> {
+                    if (rel != null) second.addView(text(mb(rel.size), 13f, col(R.color.texto_2), medium))
+                    val warn = Glyph(this@MainActivity, Glyph.WARN, col(R.color.erro), col(R.color.superficie))
+                    val wlp = LinearLayout.LayoutParams(px(15), px(15))
+                    if (rel != null) wlp.leftMargin = px(6)
+                    second.addView(warn, wlp)
+                    button = actionButton("Repetir", Glyph.REFRESH, col(R.color.erro_suave), col(R.color.erro)) { retry(app) }
+                }
+                loading -> {
+                    val sk = View(this@MainActivity)
+                    sk.background = shape(col(R.color.esqueleto), 5)
+                    second.addView(sk, LinearLayout.LayoutParams(px(64), px(10)))
+                    button = actionButton("", -1, col(R.color.esqueleto), col(R.color.esqueleto), null)
+                }
+                st == "install" -> {
+                    second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
+                    button = actionButton("Baixar", Glyph.DOWNLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { download(app) }
+                }
+                st == "update" -> {
+                    second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
+                    button = actionButton("Atualizar", Glyph.UPLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { download(app) }
+                }
+                else -> {
+                    second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
+                    button = actionButton("Atualizado", Glyph.CHECK, col(R.color.primaria_suave), col(R.color.sobre_primaria_suave), null)
+                }
+            }
+            val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            slp.topMargin = px(if (loading) 6 else 2)
+            info.addView(second, slp)
             if (pr != null) {
-                info.addView(ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
-                    isIndeterminate = pr < 0; max = 100; progress = pr.coerceAtLeast(0)
-                    progressTintList = android.content.res.ColorStateList.valueOf(col(R.color.primaria))
-                    layoutParams = LinearLayout.LayoutParams(-1, px(6)).also { it.topMargin = px(8) }
-                })
+                val frac = if (pr.pct >= 0) pr.pct / 100f else 0f
+                val blp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(4))
+                blp.topMargin = px(6)
+                info.addView(BarView(this@MainActivity, frac, col(R.color.trilho), col(R.color.primaria)), blp)
             }
 
-            val enabled = pr == null && (st == "install" || st == "update")
-            val label = when { pr != null -> "…"; st == "install" -> "Baixar"; st == "update" -> "Atualizar"; st == "ok" -> "Atualizado"; else -> "—" }
-            val button = Button(this@MainActivity).apply {
-                text = label; isAllCaps = false; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
-                stateListAnimator = null; minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-                setPadding(px(18), 0, px(18), 0)
-                background = shape(if (enabled) col(R.color.primaria) else col(R.color.primaria_suave), 20)
-                setTextColor(if (enabled) col(R.color.sobre_primaria) else col(R.color.sobre_primaria_suave))
-                isEnabled = enabled
-                if (enabled) setOnClickListener { download(app) }
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(40)).also { it.leftMargin = px(10) }
-            }
-
+            val bg = shape(col(R.color.superficie), 20)
+            if (isDark) bg.setStroke(px(1), 0x0FFFFFFF)   // escuro: sem sombra, borda branca a 6%
             val card = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(px(14), px(14), px(14), px(14))
-                background = shape(col(R.color.superficie), 18); elevation = 2 * dp
-                addView(iconView(app)); addView(info); addView(button)
+                background = bg; elevation = if (isDark) 0f else 2 * dp
+                addView(iconView(app, loading)); addView(info); addView(button)
             }
             return FrameLayout(this@MainActivity).apply {
-                setPadding(px(16), px(6), px(16), px(6)); addView(card)
+                setPadding(px(16), px(5), px(16), px(5)); addView(card)
             }
         }
+    }
+}
+
+/** Barra de progresso reta (a onda do DESIGN.md fica para depois). */
+private class BarView(ctx: Context, private val frac: Float, private val track: Int, private val fill: Int) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(canvas: Canvas) {
+        val r = height / 2f
+        paint.color = track
+        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
+        if (frac > 0f) {
+            paint.color = fill
+            canvas.drawRoundRect(0f, 0f, width * frac.coerceIn(0f, 1f), height.toFloat(), r, r, paint)
+        }
+    }
+}
+
+/** Ícones de interface: traço de 2 em grade de 24, pontas arredondadas (estilo Lucide). */
+private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val cutout: Int = 0) : View(ctx) {
+    companion object {
+        const val DOWNLOAD = 0
+        const val UPLOAD = 1
+        const val CHECK = 2
+        const val CLOSE = 3
+        const val REFRESH = 4
+        const val WARN = 5
+    }
+
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    init {
+        line.style = Paint.Style.STROKE
+        line.strokeCap = Paint.Cap.ROUND
+        line.strokeJoin = Paint.Join.ROUND
+        line.color = tint
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (kind == WARN) { drawWarn(canvas); return }
+        val s = width / 24f
+        canvas.scale(s, s)
+        line.strokeWidth = 2f
+        path.reset()
+        when (kind) {
+            DOWNLOAD -> {
+                path.moveTo(12f, 17f); path.lineTo(12f, 3f)
+                path.moveTo(6f, 11f); path.lineTo(12f, 17f); path.lineTo(18f, 11f)
+                path.moveTo(19f, 21f); path.lineTo(5f, 21f)
+            }
+            UPLOAD -> {
+                path.moveTo(12f, 7f); path.lineTo(12f, 21f)
+                path.moveTo(6f, 13f); path.lineTo(12f, 7f); path.lineTo(18f, 13f)
+                path.moveTo(5f, 3f); path.lineTo(19f, 3f)
+            }
+            CHECK -> {
+                path.moveTo(20f, 6f); path.lineTo(9f, 17f); path.lineTo(4f, 12f)
+            }
+            CLOSE -> {
+                path.moveTo(18f, 6f); path.lineTo(6f, 18f)
+                path.moveTo(6f, 6f); path.lineTo(18f, 18f)
+            }
+            REFRESH -> {
+                path.moveTo(21f, 12f)
+                path.arcTo(RectF(3f, 3f, 21f, 21f), 0f, 270f, false)
+                path.cubicTo(14.52f, 3f, 16.93f, 4f, 18.74f, 5.74f)
+                path.lineTo(21f, 8f)
+                path.moveTo(21f, 3f); path.lineTo(21f, 8f); path.lineTo(16f, 8f)
+            }
+        }
+        canvas.drawPath(path, line)
+    }
+
+    /** Triângulo de alerta preenchido (grade de 15) com "!" na cor [cutout]. */
+    private fun drawWarn(canvas: Canvas) {
+        val s = width / 15f
+        canvas.scale(s, s)
+        line.style = Paint.Style.FILL_AND_STROKE
+        line.strokeWidth = 2f
+        path.reset()
+        path.moveTo(7.5f, 2.2f); path.lineTo(13.4f, 12.8f); path.lineTo(1.6f, 12.8f); path.close()
+        canvas.drawPath(path, line)
+        val mark = Paint(Paint.ANTI_ALIAS_FLAG)
+        mark.color = cutout
+        mark.style = Paint.Style.STROKE
+        mark.strokeCap = Paint.Cap.ROUND
+        mark.strokeWidth = 1.5f
+        canvas.drawLine(7.5f, 6.2f, 7.5f, 9.0f, mark)
+        canvas.drawPoint(7.5f, 11.0f, mark)
+        line.style = Paint.Style.STROKE
     }
 }

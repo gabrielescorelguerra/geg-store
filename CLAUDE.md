@@ -15,6 +15,7 @@ Loja pessoal de APKs para Android. Lista apps cujas **GitHub Releases** têm um 
 - Para cada app: `GET /repos/{repo}/releases`, pega a release mais recente não-draft com asset `.apk`.
 - Estado = instalado? (`PackageManager`) + comparação da **tag da release** com o `versionName` instalado. Se o `versionName` não bate com a tag, usa a última tag que a própria loja instalou (confirmada por `lastUpdateTime`).
 - O `package` de apps escolhidos na lista é descoberto com `getPackageArchiveInfo` no primeiro download.
+- Cartão do app (80 dp, raio 20; escuro sem sombra e com borda a 6%): ícone 52, nome, 2ª linha = tamanho do APK (`asset.size`, ex. `4,2 MB`) e botão de **132 dp fixos**. Estados: Carregando (esqueleto), Baixar, Atualizar, Atualizado, Baixando (`64% · 2,7 de 4,2 MB`, barra e **Cancelar**) e Erro (⚠ ao lado do tamanho + **Repetir**). Qualquer falha (API, download, APK inválido) vira o estado Erro; a mensagem curta fica em `errors[repo]` (`describe()`, catálogo do DESIGN.md) e será mostrada no cartão expandido. Cancelar marca o repo em `canceled`, e a thread de download aborta no próximo bloco lido. Ícones de interface (`Glyph`) e barra (`BarView`) são views próprias no fim do `MainActivity.kt`.
 - Download com redirects manuais; o token do GitHub (menu ⋮) só é enviado para `api.github.com`. Instalação via `ACTION_VIEW` + FileProvider.
 - Ícone: app instalado → ícone real; senão `icon.png` na raiz do repo (ou campo `icon` do `apps.json`); senão letra colorida.
 
