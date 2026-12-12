@@ -154,6 +154,8 @@ class MainActivity : Activity() {
     private var pickerList: ListView? = null
     private var pickerBusy = false                              // interruptor animando (ignora toques)
     private val repoTagFailAt = mutableMapOf<String, Long>()    // quando a consulta falhou (para tentar de novo)
+    private val mainEnter = Stagger()                          // entrada em cascata da lista principal
+    private val pickerEnter = Stagger()                        // idem, Escolher apps
     private val retryStart = mutableMapOf<String, Long>()      // Repetir em andamento (uptimeMillis do toque)
     private val shakeAt = mutableMapOf<String, Long>()         // Repetir falhou de novo: o botão balança
     private val revealAt = mutableMapOf<String, Long>()        // Repetir deu certo: 2ª linha e botão entram com fade
@@ -364,9 +366,9 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) {
                 query = s?.toString().orEmpty()
                 clear.visibility = if (query.isEmpty()) View.INVISIBLE else View.VISIBLE
+                mainEnter.begin(35L)
                 adapter.notifyDataSetChanged()
                 listView.setSelection(0)
-                animateListIn(listView, 0f, 0.6f)
             }
         })
         val boxLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH)
@@ -744,9 +746,9 @@ class MainActivity : Activity() {
             c.isClickable = true
             c.setOnClickListener {
                 filter = key
+                mainEnter.begin()
                 adapter.notifyDataSetChanged()
                 listView.setSelection(0)
-                animateListIn(listView, 10f, 0f)
             }
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (36 * dp).toInt())
             lp.rightMargin = (8 * dp).toInt()
@@ -804,7 +806,9 @@ class MainActivity : Activity() {
         inSettings = false
         inPicker = false
         applySystemBars(false)
+        mainEnter.begin()
         setContentView(mainRoot)
+        adapter.notifyDataSetChanged()
     }
 
     /** Tela de Ajustes (no lugar do diálogo de token): GitHub e Aparência. */
@@ -1425,8 +1429,8 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 pickerQuery = s?.toString().orEmpty()
+                pickerEnter.begin(35L)
                 pickerAdapter?.refresh()
-                pickerList?.let { animateListIn(it, 0f, 0.6f) }
             }
         })
         val elp = LinearLayout.LayoutParams(0, match, 1f)
@@ -1473,8 +1477,9 @@ class MainActivity : Activity() {
                 c.setOnClickListener {
                     pickerOwner = o
                     buildChips()
+                    pickerEnter.begin()
                     pickerAdapter?.refresh()
-                    pickerList?.let { animateListIn(it, 10f, 0f) }
+                    pickerList?.setSelection(0)
                 }
                 val lp = LinearLayout.LayoutParams(wrap, px(34))
                 lp.rightMargin = px(8)
@@ -1495,6 +1500,7 @@ class MainActivity : Activity() {
         val pa = PickerAdapter()
         pickerAdapter = pa
         pickerList = lv
+        pickerEnter.begin()
         lv.adapter = pa
         page.addView(lv, LinearLayout.LayoutParams(match, 0, 1f))
 
@@ -1517,7 +1523,7 @@ class MainActivity : Activity() {
                 .map { AppEntry(it.substringAfter('/'), it) }
             val all = list + chosen
             val fixedSet = list.map { it.repo }.toSet()
-            ui.post { fixed = fixedSet; apps.clear(); apps.addAll(all); releases.clear(); listLoaded = true; adapter.notifyDataSetChanged() }
+            ui.post { fixed = fixedSet; apps.clear(); apps.addAll(all); releases.clear(); listLoaded = true; mainEnter.begin(); adapter.notifyDataSetChanged() }
             all.forEach { app -> pool.execute { fetchRelease(app) } }
         }
     }
@@ -2008,6 +2014,12 @@ class MainActivity : Activity() {
         }
 
         override fun getView(i: Int, convert: View?, parent: ViewGroup): View {
+            val v = makeView(i)
+            pickerEnter.apply(v, i - ((parent as? AbsListView)?.firstVisiblePosition ?: 0), dp)
+            return v
+        }
+
+        private fun makeView(i: Int): View {
             val item = items[i]
             return when (item.type) {
                 0 -> {
@@ -2431,6 +2443,12 @@ class MainActivity : Activity() {
         }
 
         override fun getView(i: Int, convert: View?, parent: ViewGroup): View {
+            val v = makeView(i)
+            mainEnter.apply(v, i - ((parent as? AbsListView)?.firstVisiblePosition ?: 0), dp)
+            return v
+        }
+
+        private fun makeView(i: Int): View {
             if (emptyMsg) return emptyView()
             if (strip && i == 0) return stripView()
             val app = shown[if (strip) i - 1 else i]
@@ -2590,6 +2608,44 @@ class MainActivity : Activity() {
             }
             return item
         }
+    }
+}
+
+/**
+ * Entrada em cascata de uma lista: cada item sobe 20 dp, cresce de 0,96 a 1 e aparece (360 ms, desacelerando),
+ * [step] ms depois do anterior, como se fossem sendo pousados um a um. O tempo vem do relógio a partir de
+ * [begin], então os itens recriados pelo adapter no meio da animação continuam de onde estavam.
+ */
+private class Stagger {
+    private var start = 0L
+    private var step = 60L
+    private val dur = 360L
+    private val ease = DecelerateInterpolator(1.6f)
+
+    fun begin(stepMs: Long = 60L) {
+        start = SystemClock.uptimeMillis()
+        step = stepMs
+    }
+
+    /** [idx] = posição do item entre os visíveis (0 = primeiro na tela). */
+    fun apply(v: View, idx: Int, dp: Float) {
+        if (start == 0L || idx < 0 || idx > 12) return
+        val now = SystemClock.uptimeMillis()
+        val t0 = start + idx * step
+        val end = t0 + dur
+        if (now >= end) { if (now - start > 3000L) start = 0L; return }
+        val p = ((now - t0).coerceAtLeast(0L)) / dur.toFloat()
+        val f = ease.getInterpolation(p)
+        v.animate().cancel()
+        v.alpha = f
+        v.translationY = (1f - f) * 20f * dp
+        v.scaleX = 0.96f + 0.04f * f
+        v.scaleY = v.scaleX
+        v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+            .setStartDelay(maxOf(0L, t0 - now))
+            .setDuration(end - maxOf(now, t0))
+            .setInterpolator(ease)
+            .start()
     }
 }
 
