@@ -154,6 +154,10 @@ class MainActivity : Activity() {
     private var pickerList: ListView? = null
     private var pickerBusy = false                              // interruptor animando (ignora toques)
     private val repoTagFailAt = mutableMapOf<String, Long>()    // quando a consulta falhou (para tentar de novo)
+    private val retryStart = mutableMapOf<String, Long>()      // Repetir em andamento (uptimeMillis do toque)
+    private val shakeAt = mutableMapOf<String, Long>()         // Repetir falhou de novo: o botão balança
+    private val revealAt = mutableMapOf<String, Long>()        // Repetir deu certo: 2ª linha e botão entram com fade
+    private val linger = HashSet<String>()                     // continua no filtro "Com erro" por 1,5 s após dar certo
     private val failStart = mutableMapOf<String, Long>()       // quando o download falhou (animação da barra)
     private var fixed: Set<String> = emptySet()                 // repos do apps.json (não dá para desmarcar)
     private var pickerRepos: List<String> = emptyList()
@@ -715,7 +719,7 @@ class MainActivity : Activity() {
         val labels = listOf("all" to "Todos", "upd" to "Atualizações", "ok" to "Em dia", "new" to "Não instalados", "err" to "Com erro")
         for ((key, name) in labels) {
             val n = cnt[key] ?: 0
-            if (key != "all" && n == 0) continue
+            if (key != "all" && n == 0 && !(key == filter && key == "err" && linger.isNotEmpty())) continue
             val sel = filter == key
             val fg = if (sel) 0xFF146C12.toInt() else Color.WHITE
             val c = LinearLayout(this)
@@ -1501,7 +1505,7 @@ class MainActivity : Activity() {
     // ---------- carregamento ----------
 
     private fun reload() {
-        errors.clear(); errMeta.clear()
+        errors.clear(); errMeta.clear(); retryStart.clear(); shakeAt.clear(); revealAt.clear(); linger.clear()
         pool.execute {
             val list = try {
                 parseApps(httpText(APPS_URL, null))
@@ -1546,23 +1550,50 @@ class MainActivity : Activity() {
                 }
                 if (found != null) break
             }
-            ui.post {
+            afterRetry(app.repo) { wasRetry ->
                 releases[app.repo] = found
                 loadRemoteIcon(app)
-                if (found == null) fail(app.repo, "Release sem APK", "https://github.com/${app.repo}/releases", "Nenhum asset .apk nas releases")
+                if (found == null) {
+                    fail(app.repo, "Release sem APK", "https://github.com/${app.repo}/releases", "Nenhum asset .apk nas releases")
+                    if (wasRetry) shakeAt[app.repo] = SystemClock.uptimeMillis()
+                } else if (wasRetry) {
+                    errors.remove(app.repo)
+                    revealAt[app.repo] = SystemClock.uptimeMillis()
+                    if (filter == "err") {
+                        linger.add(app.repo)
+                        ui.postDelayed({ if (linger.remove(app.repo)) adapter.notifyDataSetChanged() }, 1500L)
+                    }
+                }
                 adapter.notifyDataSetChanged()
             }
         } catch (e: Exception) {
             val msg = describe(e)
             val tech = "${e.javaClass.simpleName}: ${e.message}"
-            ui.post { fail(app.repo, msg, "https://api.github.com/repos/${app.repo}/releases", tech); adapter.notifyDataSetChanged() }
+            afterRetry(app.repo) { wasRetry ->
+                fail(app.repo, msg, "https://api.github.com/repos/${app.repo}/releases", tech)
+                if (wasRetry) shakeAt[app.repo] = SystemClock.uptimeMillis()
+                adapter.notifyDataSetChanged()
+            }
         }
     }
 
+    /** Entrega o resultado na UI; se veio de um Repetir, espera o ícone girar pelo menos 700 ms. */
+    private fun afterRetry(repo: String, block: (Boolean) -> Unit) {
+        val st = retryStart[repo]
+        val wait = if (st == null) 0L else maxOf(0L, st + 700L - SystemClock.uptimeMillis())
+        ui.postDelayed({ block(retryStart.remove(repo) != null) }, wait)
+    }
+
     /** Repetir: baixa de novo se já há release; senão busca a release outra vez. */
+    /**
+     * Repetir: o cartão fica no lugar (continua "Com erro") e o botão vira "Buscando…" com o ícone girando até a
+     * resposta. Falhou de novo → o botão balança; deu certo → o estado novo entra com fade.
+     */
     private fun retry(app: AppEntry) {
         if (releases[app.repo] != null) { download(app); return }
-        errors.remove(app.repo); releases.remove(app.repo); adapter.notifyDataSetChanged()
+        if (retryStart.containsKey(app.repo)) return
+        retryStart[app.repo] = SystemClock.uptimeMillis()
+        adapter.notifyDataSetChanged()
         pool.execute { fetchRelease(app) }
     }
 
@@ -2104,10 +2135,10 @@ class MainActivity : Activity() {
         }
 
         private fun recompute() {
-            if (filter != "all" && (counts()[filter] ?: 0) == 0) filter = "all"
+            if (filter != "all" && (counts()[filter] ?: 0) == 0 && !(filter == "err" && linger.isNotEmpty())) filter = "all"
             val q = norm(query.trim())
             val matching = apps.filter {
-                (filter == "all" || cat(it) == filter) &&
+                (filter == "all" || cat(it) == filter || (filter == "err" && it.repo in linger)) &&
                     (q.isEmpty() || norm(it.name).contains(q) || norm(it.repo).contains(q))
             }
             // em "Todos": atualizações, erros, em dia, não instalados (estável dentro de cada grupo)
@@ -2318,6 +2349,20 @@ class MainActivity : Activity() {
             return box
         }
 
+        /** Gira [v] sem parar (1 volta a cada 800 ms); a fase vem do relógio, então recriar a view não reinicia. */
+        private fun spin(v: View, since: Long) {
+            val a = android.animation.ObjectAnimator.ofFloat(v, "rotation", 0f, 360f)
+            a.duration = 800L
+            a.repeatCount = ValueAnimator.INFINITE
+            a.interpolator = android.view.animation.LinearInterpolator()
+            a.start()
+            a.currentPlayTime = (SystemClock.uptimeMillis() - since) % 800L
+            v.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(x: View) {}
+                override fun onViewDetachedFromWindow(x: View) { a.cancel() }
+            })
+        }
+
         /** Botão em pílula, sempre com 132 dp; [glyph] < 0 = sem ícone (esqueleto). */
         private fun actionButton(label: String, glyph: Int, bg: Int, fg: Int, onClick: (() -> Unit)?): View {
             val b = LinearLayout(this@MainActivity)
@@ -2432,7 +2477,13 @@ class MainActivity : Activity() {
                     if (rel != null) wlp.leftMargin = px(6)
                     second.addView(warn, wlp)
                     addChevron(exp)
-                    button = actionButton("Repetir", Glyph.REFRESH, col(R.color.erro_suave), col(R.color.erro)) { retry(app) }
+                    val st0 = retryStart[app.repo]
+                    if (st0 != null) {
+                        button = actionButton("Buscando…", Glyph.REFRESH, col(R.color.erro_suave), col(R.color.erro), null)
+                        spin((button as ViewGroup).getChildAt(0), st0)
+                    } else {
+                        button = actionButton("Repetir", Glyph.REFRESH, col(R.color.erro_suave), col(R.color.erro)) { retry(app) }
+                    }
                 }
                 loading -> {
                     val sk = View(this@MainActivity)
@@ -2472,7 +2523,26 @@ class MainActivity : Activity() {
                     if (el < 200L) button.animate().alpha(0.4f).setDuration(200L - el).start()
                 }
             }
-            if (err != null) {
+            val shook = shakeAt[app.repo]
+            if (err != null && shook != null) {
+                // Repetir falhou de novo: o botão balança (300 ms) em vez de piscar
+                val el = SystemClock.uptimeMillis() - shook
+                if (el < 300L) {
+                    val a = android.animation.ObjectAnimator.ofFloat(button, "translationX", 0f, -6 * dp, 6 * dp, -4 * dp, 4 * dp, -2 * dp, 0f)
+                    a.duration = 300L
+                    a.start()
+                    a.currentPlayTime = el
+                } else shakeAt.remove(app.repo)
+            } else if (err == null && revealAt[app.repo] != null) {
+                // Repetir deu certo: 2ª linha e botão novos entram com fade de 200 ms
+                val el = SystemClock.uptimeMillis() - (revealAt[app.repo] ?: 0L)
+                if (el < 200L) {
+                    val a0 = el / 200f
+                    second.alpha = a0; button.alpha = a0
+                    second.animate().alpha(1f).setDuration(200L - el).start()
+                    button.animate().alpha(1f).setDuration(200L - el).start()
+                } else revealAt.remove(app.repo)
+            } else if (err != null) {
                 // ao virar Erro: 150 ms de fade (2ª linha e botão)
                 val age = System.currentTimeMillis() - (errMeta[app.repo]?.at ?: 0L)
                 if (age in 0L..149L) {
