@@ -147,6 +147,7 @@ class MainActivity : Activity() {
     private val canceled = ConcurrentHashMap.newKeySet<String>() // downloads que o usuário cancelou
     private lateinit var adapter: Adapter
     private lateinit var mainRoot: View
+    private lateinit var host: FrameLayout   // conteúdo da janela: as telas entram/saem aqui com transição
     private var statusTop = 0
     private var inSettings = false
     private var inPicker = false
@@ -404,7 +405,11 @@ class MainActivity : Activity() {
         root.addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (36 * dp).toInt()).also { it.topMargin = chipsLp.topMargin })
 
         mainRoot = root
-        if (savedInstanceState?.getBoolean("settings") == true) showSettings() else setContentView(root)
+        host = FrameLayout(this)
+        host.setBackgroundColor(getColor(R.color.fundo))
+        host.addView(root)
+        setContentView(host)
+        if (savedInstanceState?.getBoolean("settings") == true) showSettings()
         if (prefs.getBoolean("bg_check", false)) UpdateChecker.ensureScheduled(this)
         reload()
     }
@@ -596,8 +601,16 @@ class MainActivity : Activity() {
                     setPull(minOf(dy * 0.5f, 100 * dp))
                     return true
                 } else if (pulling) {
+                    // o dedo voltou: desfaz o puxão e devolve o gesto à lista (ela recebeu CANCEL ao começar a
+                    // puxar e, sem um novo DOWN, ignoraria o resto do movimento e não rolaria)
                     pulling = false
                     setPull(0f)
+                    pullY0 = ev.rawY
+                    val down = MotionEvent.obtain(ev)
+                    down.action = MotionEvent.ACTION_DOWN
+                    listView.onTouchEvent(down)
+                    down.recycle()
+                    return true
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (pulling) {
@@ -803,16 +816,52 @@ class MainActivity : Activity() {
     }
 
     private fun showMain() {
+        if (!inSettings && !inPicker) return
         inSettings = false
         inPicker = false
         applySystemBars(false)
         mainEnter.begin()
-        setContentView(mainRoot)
+        showScreen(mainRoot, -1)
         adapter.notifyDataSetChanged()
+    }
+
+    /**
+     * Troca de tela sem piscar: [dir] 1 = a nova entra por cima (fade + 24 dp da direita, 200 ms) e só depois a
+     * anterior sai; -1 = a nova fica por baixo e a atual sai (fade + 24 dp para a direita, 180 ms); 0 = troca direta
+     * (ex.: Ajustes se redesenhando depois de salvar o token).
+     */
+    private fun showScreen(v: View, dir: Int) {
+        val dp = resources.displayMetrics.density
+        val old = if (host.childCount > 0) host.getChildAt(host.childCount - 1) else null
+        if (old === v) return
+        (v.parent as? ViewGroup)?.removeView(v)
+        v.animate().cancel()
+        v.alpha = 1f; v.translationX = 0f
+        fun keepOnly() {
+            for (i in host.childCount - 1 downTo 0) {
+                val c = host.getChildAt(i)
+                if (c !== v) { c.animate().cancel(); c.alpha = 1f; c.translationX = 0f; host.removeViewAt(i) }
+            }
+        }
+        when {
+            dir > 0 && old != null -> {
+                host.addView(v)
+                v.alpha = 0f; v.translationX = 24 * dp
+                v.animate().alpha(1f).translationX(0f).setDuration(200L)
+                    .setInterpolator(DecelerateInterpolator()).withEndAction { keepOnly() }.start()
+            }
+            dir < 0 && old != null -> {
+                host.addView(v, 0)
+                old.animate().alpha(0f).translationX(24 * dp).setDuration(180L)
+                    .setInterpolator(AccelerateDecelerateInterpolator()).withEndAction { keepOnly() }.start()
+            }
+            else -> { host.addView(v); keepOnly() }
+        }
     }
 
     /** Tela de Ajustes (no lugar do diálogo de token): GitHub e Aparência. */
     private fun showSettings() {
+        val again = inSettings   // já nos Ajustes (redesenho): troca direta, sem animar de novo
         inSettings = true
         applySystemBars(!isDark)
         val dp = resources.displayMetrics.density
@@ -1097,7 +1146,7 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this)
         scroll.isFillViewport = true
         scroll.addView(page)
-        setContentView(scroll)
+        showScreen(scroll, if (again) 0 else 1)
     }
 
     private fun askToken() {
@@ -1365,6 +1414,7 @@ class MainActivity : Activity() {
 
     /** Tela Escolher apps: busca, filtro por dono, grupos Na loja / Outros repositórios. */
     private fun pickApps() {
+        val again = inPicker
         inPicker = true
         inSettings = false
         pickerQuery = ""
@@ -1504,7 +1554,7 @@ class MainActivity : Activity() {
         lv.adapter = pa
         page.addView(lv, LinearLayout.LayoutParams(match, 0, 1f))
 
-        setContentView(page)
+        showScreen(page, if (again) 0 else 1)
         if (pickerRepos.isEmpty()) loadRepoList() else pa.refresh()
     }
 
@@ -2494,7 +2544,7 @@ class MainActivity : Activity() {
                     val wlp = LinearLayout.LayoutParams(px(15), px(15))
                     if (rel != null) wlp.leftMargin = px(6)
                     second.addView(warn, wlp)
-                    addChevron(exp)
+                    addChevron(true)   // a seta ao lado do ⚠ mostra que o cartão abre
                     val st0 = retryStart[app.repo]
                     if (st0 != null) {
                         button = actionButton("Buscando…", Glyph.REFRESH, col(R.color.erro_suave), col(R.color.erro), null)
@@ -2604,7 +2654,7 @@ class MainActivity : Activity() {
             item.setPadding(px(16), px(5), px(16), px(5))
             item.addView(card)
             if (!loading) {
-                item.tag = CardRefs(app.repo, card, chev, err != null, { detailsView(app, rel, err) }, openDetails)
+                item.tag = CardRefs(app.repo, card, chev, false, { detailsView(app, rel, err) }, openDetails)
             }
             return item
         }
@@ -3188,6 +3238,11 @@ class HeaderView(context: Context) : View(context) {
     fun stopWaves() {
         anim?.cancel()
         anim = null
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startWaves()
     }
 
     override fun onDetachedFromWindow() {
