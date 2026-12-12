@@ -145,6 +145,13 @@ Bem sutis. Seção **Ondas · movimento** na página Final.
    que corre para a direita (1 comprimento a cada 1,5 s); o restante é trilho reto. Ao completar, achata em 200 ms;
    ao falhar, achata e fica vermelha. Desenho com `Path` num `View` próprio, sem biblioteca.
 
+### Interruptor (on/off): ondulação do toque
+Seção **Interruptor · ondulação do toque** (Escolher apps e Ajustes). Ao ligar, a bolinha desliza (200 ms, ease-in-out)
+e solta uma onda verde que nasce do centro dela e se espalha pelo trilho com a borda ondulada (6 ondas, amplitude
+1 dp → 0), como uma gota caindo na água; em 300 ms (ease-out) o trilho fica verde liso. Ao desligar, o verde encolhe de
+volta para dentro da bolinha. No Android: `View` própria que desenha o trilho e o `Path` ondulado com `clipPath`,
+animada por `ValueAnimator`, sem biblioteca. Os chips de filtro ficam com a troca simples (sem onda).
+
 ### Rolagem
 Seção **Rolagem · cartões somem suave**. Os cartões passam por baixo do cabeçalho fixo e somem numa faixa de 32 dp
 (opacidade 100% → 0%, escala 1 → 0,97), sem corte seco. No Android: `listView.isVerticalFadingEdgeEnabled = true` +
