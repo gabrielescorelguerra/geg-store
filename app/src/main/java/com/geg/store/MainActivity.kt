@@ -39,6 +39,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Outline
@@ -148,6 +149,7 @@ class MainActivity : Activity() {
     private lateinit var listView: ListView
     private lateinit var chipsRow: LinearLayout
     private lateinit var barView: View
+    private var headerView: HeaderView? = null
     private lateinit var searchBox: View
     private lateinit var searchEdit: EditText
     private var filter = "all"          // all | upd | ok | new | err
@@ -203,11 +205,8 @@ class MainActivity : Activity() {
         val root = FrameLayout(this)
 
         // 1) gradiente: barra (44) + 20 + chips (36) + 24 de respiro + 40 que os cartões sobrepõem
-        val header = View(this)
-        header.background = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(getColor(R.color.cabecalho_inicio), getColor(R.color.cabecalho_fim))
-        )
+        val header = HeaderView(this)
+        headerView = header
         root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + (164 * dp).toInt()))
 
         // 2) lista: começa logo abaixo da barra; os cartões ficam sobre o gradiente
@@ -225,6 +224,12 @@ class MainActivity : Activity() {
             override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
             override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
                 val lv = view ?: return
+                // cabeçalho encolhe até 46 dp (212 → 166 no desenho) conforme a lista rola
+                val first = lv.getChildAt(0)
+                val off = if (first == null) 0f
+                    else if (firstVisibleItem > 0) 46f * dp
+                    else (24f * dp - first.top).coerceIn(0f, 46f * dp)
+                headerView?.shrink = off
                 for (i in 0 until lv.childCount) {
                     val c = lv.getChildAt(i)
                     val out = if (i == 0 && c.top < 0 && c.height > 0) (-c.top / c.height.toFloat()).coerceIn(0f, 1f) else 0f
@@ -248,6 +253,10 @@ class MainActivity : Activity() {
         titleView.textSize = 24f
         titleView.typeface = Typeface.DEFAULT_BOLD
         titleView.setTextColor(Color.WHITE)
+        val logo = LogoView(this)
+        val logoLp = LinearLayout.LayoutParams((40 * dp).toInt(), (40 * dp).toInt())
+        logoLp.rightMargin = (12 * dp).toInt()
+        bar.addView(logo, logoLp)
         bar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val menuBtn = object : View(this) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -343,6 +352,16 @@ class MainActivity : Activity() {
         if (savedInstanceState?.getBoolean("settings") == true) showSettings() else setContentView(root)
         if (prefs.getBoolean("bg_check", false)) UpdateChecker.ensureScheduled(this)
         reload()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        headerView?.startWaves()
+    }
+
+    override fun onStop() {
+        headerView?.stopWaves()
+        super.onStop()
     }
 
     override fun onResume() {
@@ -2558,5 +2577,129 @@ object UpdateChecker {
             .setAutoCancel(true)
         nm.notify(1, b.build())
         return true
+    }
+}
+
+/**
+ * Cabeçalho: gradiente + padrão orgânico de 3 linhas que vai e volta na horizontal (±16 dp, ciclo de 20 s,
+ * velocidades 1×, 0,7×, 1,3×). `shrink` recorta a base conforme a lista rola. Pausa fora da tela e com animações desligadas.
+ */
+class HeaderView(context: Context) : View(context) {
+    private val dp = resources.displayMetrics.density
+    private val grad = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(context.getColor(R.color.cabecalho_inicio), context.getColor(R.color.cabecalho_fim))
+    )
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.WHITE
+    }
+    private val path = Path()
+    private val speeds = floatArrayOf(1f, 0.7f, 1.3f)
+    private val alphas = intArrayOf(26, 20, 16)
+    private var t = 0f
+    private var anim: ValueAnimator? = null
+    private val clip = Rect()
+
+    var shrink = 0f
+        set(v) {
+            if (v != field) {
+                field = v
+                invalidate()
+            }
+        }
+
+    fun startWaves() {
+        if (anim != null) return
+        val scale = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        if (scale == 0f) return
+        anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 20000
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { t = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    fun stopWaves() {
+        anim?.cancel()
+        anim = null
+    }
+
+    override fun onDetachedFromWindow() {
+        stopWaves()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width
+        val h = height - shrink.toInt()
+        if (h <= 0) return
+        canvas.save()
+        clip.set(0, 0, w, h)
+        canvas.clipRect(clip)
+        grad.setBounds(0, 0, w, height)
+        grad.draw(canvas)
+        line.strokeWidth = 1.5f * dp
+        for (i in 0 until 3) {
+            val dx = 16f * dp * Math.sin(2.0 * Math.PI * t * speeds[i]).toFloat()
+            line.alpha = alphas[i]
+            val base = height * (0.38f + 0.22f * i)
+            val amp = (22f + 8f * i) * dp
+            val len = (w + 48f * dp) / (1.6f + 0.5f * i)
+            path.reset()
+            var x = -24f * dp
+            path.moveTo(x + dx, base)
+            var up = true
+            while (x < w + 24f * dp) {
+                val nx = x + len / 2f
+                path.cubicTo(x + len / 6f + dx, base + (if (up) -amp else amp), nx - len / 6f + dx, base + (if (up) -amp else amp), nx + dx, base)
+                x = nx
+                up = !up
+            }
+            canvas.drawPath(path, line)
+        }
+        canvas.restore()
+    }
+}
+
+/** Logo do cabeçalho: quadrado verde de 40 dp (raio 12) com o frasco branco. */
+private class LogoView(context: Context) : View(context) {
+    private val dp = resources.displayMetrics.density
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.primaria) }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.WHITE
+        alpha = 64
+        strokeWidth = 1f * dp
+    }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.WHITE
+        strokeWidth = 2f
+    }
+    private val path = Path()
+    private val rect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        rect.set(0.5f * dp, 0.5f * dp, width - 0.5f * dp, height - 0.5f * dp)
+        canvas.drawRoundRect(rect, 12 * dp, 12 * dp, bg)
+        canvas.drawRoundRect(rect, 12 * dp, 12 * dp, ring)
+        // frasco (24 × 24, centralizado a 22 dp)
+        val s = 22f * dp / 24f
+        canvas.translate((width - 22f * dp) / 2f, (height - 22f * dp) / 2f)
+        canvas.scale(s, s)
+        path.reset()
+        path.moveTo(10f, 2f); path.lineTo(10f, 9.5f)
+        path.lineTo(4.7f, 20.5f); path.quadTo(4.2f, 22f, 5.8f, 22f)
+        path.lineTo(18.2f, 22f); path.quadTo(19.8f, 22f, 19.3f, 20.5f)
+        path.lineTo(14f, 9.5f); path.lineTo(14f, 2f)
+        path.moveTo(8.5f, 2f); path.lineTo(15.5f, 2f)
+        path.moveTo(7f, 16f); path.lineTo(17f, 16f)
+        canvas.drawPath(path, line)
     }
 }
