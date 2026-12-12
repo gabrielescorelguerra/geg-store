@@ -1,18 +1,29 @@
 package com.geg.store
 
+import android.Manifest
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
@@ -330,6 +341,7 @@ class MainActivity : Activity() {
 
         mainRoot = root
         if (savedInstanceState?.getBoolean("settings") == true) showSettings() else setContentView(root)
+        if (prefs.getBoolean("bg_check", false)) UpdateChecker.ensureScheduled(this)
         reload()
     }
 
@@ -343,6 +355,14 @@ class MainActivity : Activity() {
             ui.postDelayed({ repos.forEach { checkInstalled(it) }; adapter.notifyDataSetChanged() }, 1500L)
         }
         nextInQueue()                                          // segue a fila do Atualizar tudo
+    }
+
+    private fun askNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
+        }
     }
 
     private fun showMenu(anchor: View) {
@@ -753,6 +773,20 @@ class MainActivity : Activity() {
         themeRow.addView(seg)
         look.addView(themeRow)
         page.addView(look)
+
+        // Atualizações em segundo plano
+        page.addView(section("Atualizações", false))
+        val upd = group()
+        upd.addView(switchRow("Verificar em segundo plano", "A cada 6 horas", "bg_check", false) { on ->
+            if (on) { askNotificationPermission(); UpdateChecker.ensureScheduled(this) } else UpdateChecker.cancel(this)
+        })
+        upd.addView(divider(), dividerLp())
+        upd.addView(switchRow("Notificar quando houver novidade", null, "notify", true) { on ->
+            if (on) askNotificationPermission()
+        })
+        upd.addView(divider(), dividerLp())
+        upd.addView(switchRow("Baixar só no Wi-Fi", null, "wifi_only", false))
+        page.addView(upd)
 
         // Armazenamento
         page.addView(section("Armazenamento", false))
@@ -1301,6 +1335,15 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Permita instalar apps desta fonte e toque de novo", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             return
+        }
+        if (prefs.getBoolean("wifi_only", false)) {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            if (cm.isActiveNetworkMetered) {
+                queue.clear()
+                fail(app.repo, "Sem Wi-Fi · Baixar só no Wi-Fi está ligado", rel.publicUrl, "rede móvel/medida")
+                adapter.notifyDataSetChanged()
+                return
+            }
         }
         errors.remove(app.repo); canceled.remove(app.repo)
         progress[app.repo] = Prog(-1, 0L, rel.size); adapter.notifyDataSetChanged()
@@ -2469,5 +2512,136 @@ private class SwitchView(ctx: Context, on: Boolean, private val trackOn: Int, pr
         paint.color = Color.WHITE
         val cx = h / 2f + (w - h) * progress
         canvas.drawCircle(cx, h / 2f, h / 2f - h * 0.14f, paint)
+    }
+}
+
+/** Serviço do JobScheduler: confere novas versões a cada 6 h e avisa por notificação. */
+class UpdateJob : JobService() {
+    private val worker = Executors.newSingleThreadExecutor()
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        worker.execute {
+            try { UpdateChecker.run(applicationContext) } catch (e: Exception) { /* tenta de novo no próximo ciclo */ }
+            jobFinished(params, false)
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean = true
+}
+
+/** Verificação em segundo plano (sem depender da MainActivity): lista de apps, releases e notificação. */
+object UpdateChecker {
+    private const val JOB_ID = 6001
+    private const val CHANNEL = "updates"
+
+    fun ensureScheduled(ctx: Context) {
+        val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+        if (js.getPendingJob(JOB_ID) != null) return
+        val info = JobInfo.Builder(JOB_ID, ComponentName(ctx, UpdateJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setPeriodic(6L * 60L * 60L * 1000L)
+            .setPersisted(true)
+            .build()
+        js.schedule(info)
+    }
+
+    fun cancel(ctx: Context) {
+        (ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler).cancel(JOB_ID)
+    }
+
+    private fun get(url: String, token: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 30000
+        c.setRequestProperty("User-Agent", "geg-store")
+        c.setRequestProperty("Accept", "application/vnd.github+json")
+        if (token.isNotEmpty() && URL(url).host == "api.github.com") c.setRequestProperty("Authorization", "Bearer $token")
+        try {
+            if (c.responseCode !in 200..299) throw RuntimeException("HTTP " + c.responseCode)
+            return c.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun parseApps(json: String): List<AppEntry> {
+        val arr = JSONArray(json)
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            AppEntry(o.getString("name"), o.getString("repo"), o.optString("package"), o.optString("icon"))
+        }
+    }
+
+    private fun latestTag(repo: String, token: String): String? {
+        val arr = JSONArray(get("https://api.github.com/repos/$repo/releases?per_page=10", token))
+        for (i in 0 until arr.length()) {
+            val r = arr.getJSONObject(i)
+            if (r.optBoolean("draft")) continue
+            val assets = r.getJSONArray("assets")
+            for (j in 0 until assets.length()) {
+                if (assets.getJSONObject(j).getString("name").endsWith(".apk")) return r.getString("tag_name")
+            }
+        }
+        return null
+    }
+
+    fun run(ctx: Context) {
+        val prefs = ctx.getSharedPreferences("store", Context.MODE_PRIVATE)
+        val token = prefs.getString("token", "").orEmpty()
+        val fixed = try {
+            parseApps(get(MainActivity.APPS_URL, ""))
+        } catch (e: Exception) {
+            parseApps(ctx.assets.open("apps.json").bufferedReader().readText())
+        }
+        val chosen = prefs.getStringSet("selected", emptySet()).orEmpty()
+            .filter { r -> fixed.none { it.repo == r } }.sorted()
+            .map { AppEntry(it.substringAfter('/'), it) }
+        val pm = ctx.packageManager
+        val names = ArrayList<String>()
+        val tags = HashMap<String, String>()
+        for (app in fixed + chosen) {
+            try {
+                val pkg = app.pkg.ifEmpty { prefs.getString("pkg_" + app.repo, "").orEmpty() }
+                if (pkg.isEmpty()) continue
+                val info = (try { pm.getPackageInfo(pkg, 0) } catch (e: PackageManager.NameNotFoundException) { null }) ?: continue
+                val tag = latestTag(app.repo, token) ?: continue
+                val v = info.versionName.orEmpty()
+                val same = v == tag || v == tag.removePrefix("v") || prefs.getString("tag_" + app.repo, null) == tag
+                if (!same && prefs.getString("notified_" + app.repo, null) != tag) {
+                    names.add(app.name)
+                    tags[app.repo] = tag
+                }
+            } catch (e: Exception) { /* esse app falhou (rede, limite…): segue com os outros */ }
+        }
+        if (names.isEmpty() || !prefs.getBoolean("notify", true)) return
+        if (notifyUpdates(ctx, names)) {
+            val ed = prefs.edit()
+            tags.forEach { (repo, tag) -> ed.putString("notified_$repo", tag) }
+            ed.apply()
+        }
+    }
+
+    /** Devolve true se a notificação foi mostrada (sem permissão, não marca como avisado). */
+    private fun notifyUpdates(ctx: Context, names: List<String>): Boolean {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Atualizações de apps", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val open = PendingIntent.getActivity(
+            ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        @Suppress("DEPRECATION")
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, CHANNEL) else Notification.Builder(ctx)
+        val title = if (names.size == 1) names[0] + ": nova versão" else names.size.toString() + " atualizações disponíveis"
+        val text = if (names.size == 1) "Abra a GEG Store para atualizar." else names.joinToString(", ")
+        b.setSmallIcon(R.drawable.ic_stat_update)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+        nm.notify(1, b.build())
+        return true
     }
 }
