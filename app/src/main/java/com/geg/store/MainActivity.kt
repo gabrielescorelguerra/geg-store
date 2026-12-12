@@ -1,5 +1,9 @@
 package com.geg.store
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ArgbEvaluator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
@@ -12,6 +16,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
@@ -36,7 +41,9 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -71,6 +78,12 @@ data class ErrMeta(val url: String, val tech: String, val at: Long, val tries: I
 /** Linha da tela Escolher apps. type: 0 = título de grupo, 1 = repo, 2 = rodapé, 3 = mensagem; pos: 0 único, 1 primeiro, 2 meio, 3 último. */
 data class PItem(val type: Int, val text: String = "", val repo: String = "", val pos: Int = 0)
 
+/** Referências de um cartão da lista, para animar a expansão sem recriar a lista. */
+class CardRefs(
+    val repo: String, val card: LinearLayout, val chevron: View?, val hideChevronWhenCollapsed: Boolean,
+    val build: () -> View, var details: View?
+)
+
 /** Progresso de download: pct -1 = ainda sem tamanho conhecido. */
 data class Prog(val pct: Int, val done: Long, val total: Long)
 
@@ -101,6 +114,7 @@ class MainActivity : Activity() {
     private var statusTop = 0
     private var inSettings = false
     private var inPicker = false
+    private val failStart = mutableMapOf<String, Long>()       // quando o download falhou (animação da barra)
     private var fixed: Set<String> = emptySet()                 // repos do apps.json (não dá para desmarcar)
     private var pickerRepos: List<String> = emptyList()
     private var pickerLoading = false
@@ -183,6 +197,22 @@ class MainActivity : Activity() {
         list.clipToPadding = false
         list.setPadding(0, (24 * dp).toInt(), 0, (24 * dp).toInt())
         listView = list
+        // rolagem: os cartões esmaecem numa faixa de 32 dp no topo da lista e encolhem de leve (1 → 0,97)
+        list.isVerticalFadingEdgeEnabled = true
+        list.setFadingEdgeLength((32 * dp).toInt())
+        list.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
+            override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
+                val lv = view ?: return
+                for (i in 0 until lv.childCount) {
+                    val c = lv.getChildAt(i)
+                    val out = if (i == 0 && c.top < 0 && c.height > 0) (-c.top / c.height.toFloat()).coerceIn(0f, 1f) else 0f
+                    val sc = 1f - 0.03f * out
+                    c.scaleX = sc
+                    c.scaleY = sc
+                }
+            }
+        })
         val listLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         listLp.topMargin = top + (100 * dp).toInt()   // abaixo da barra e dos chips
         root.addView(list, listLp)
@@ -308,6 +338,70 @@ class MainActivity : Activity() {
             true
         }
         popup.show()
+    }
+
+    // ---------- expandir / recolher cartão (animado, no lugar) ----------
+
+    private fun toggleCard(repo: String) {
+        val prev = expanded
+        expanded = if (prev == repo) null else repo
+        for (i in 0 until listView.childCount) {
+            val r = listView.getChildAt(i).tag as? CardRefs ?: continue
+            if (prev != null && r.repo == prev) collapseCard(r)
+            if (r.repo == expanded) expandCard(r)
+        }
+    }
+
+    private fun expandCard(r: CardRefs) {
+        if (r.details != null) return
+        val d = r.build()
+        r.details = d
+        val w = r.card.width - r.card.paddingLeft - r.card.paddingRight
+        d.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val target = d.measuredHeight
+        r.card.addView(d, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0))
+        d.alpha = 0f
+        d.animate().alpha(1f).setDuration(250L).start()
+        r.chevron?.visibility = View.VISIBLE
+        r.chevron?.animate()?.rotation(180f)?.setDuration(250L)?.start()
+        val a = ValueAnimator.ofInt(0, target)
+        a.duration = 250L
+        a.interpolator = AccelerateDecelerateInterpolator()
+        a.addUpdateListener { anim ->
+            d.layoutParams.height = anim.animatedValue as Int
+            d.requestLayout()
+        }
+        a.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                d.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                d.requestLayout()
+            }
+        })
+        a.start()
+    }
+
+    private fun collapseCard(r: CardRefs) {
+        val d = r.details ?: return
+        r.details = null
+        d.animate().alpha(0f).setDuration(250L).start()
+        r.chevron?.animate()?.rotation(0f)?.setDuration(250L)?.start()
+        val a = ValueAnimator.ofInt(d.height, 0)
+        a.duration = 250L
+        a.interpolator = AccelerateDecelerateInterpolator()
+        a.addUpdateListener { anim ->
+            d.layoutParams.height = anim.animatedValue as Int
+            d.requestLayout()
+        }
+        a.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                r.card.removeView(d)
+                if (r.hideChevronWhenCollapsed) r.chevron?.visibility = View.GONE
+            }
+        })
+        a.start()
     }
 
     // ---------- filtros, busca e Atualizar tudo ----------
@@ -1053,7 +1147,16 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 val msg = describe(e, last)
                 val tech = "${e.javaClass.simpleName}: ${e.message}"
-                ui.post { progress.remove(app.repo); fail(app.repo, msg, rel.publicUrl, tech); adapter.notifyDataSetChanged(); nextInQueue() }
+                ui.post {
+                    // a barra achata e fica vermelha (200 ms), fica parada ~1 s e só então vira o estado Erro
+                    failStart[app.repo] = SystemClock.uptimeMillis()
+                    adapter.notifyDataSetChanged()
+                    ui.postDelayed({
+                        failStart.remove(app.repo); progress.remove(app.repo)
+                        fail(app.repo, msg, rel.publicUrl, tech)
+                        adapter.notifyDataSetChanged(); nextInQueue()
+                    }, 1200L)
+                }
             }
         }
     }
@@ -1595,15 +1698,24 @@ class MainActivity : Activity() {
             }
             val exp = expanded == app.repo
             val button: View
-            fun chevron(): View = Glyph(this@MainActivity, if (exp) Glyph.CHEVRON_UP else Glyph.CHEVRON_DOWN, col(R.color.texto_2))
-            fun chevronLp(): LinearLayout.LayoutParams {
-                val l = LinearLayout.LayoutParams(px(14), px(14)); l.leftMargin = px(6); return l
+            var chev: View? = null
+            /** Seta ⌄ (girada 180° quando aberto); [visible] = false deixa escondida (Erro recolhido). */
+            fun addChevron(visible: Boolean) {
+                val g = Glyph(this@MainActivity, Glyph.CHEVRON_DOWN, col(R.color.texto_2))
+                g.rotation = if (exp) 180f else 0f
+                g.visibility = if (visible) View.VISIBLE else View.GONE
+                val l = LinearLayout.LayoutParams(px(14), px(14))
+                l.leftMargin = px(6)
+                second.addView(g, l)
+                chev = g
             }
             when {
                 pr != null -> {
                     val line = if (pr.pct >= 0) "${pr.pct}% · ${mbNum(pr.done)} de ${mb(pr.total)}" else "Preparando…"
                     second.addView(text(line, 13f, col(R.color.sobre_primaria_suave), medium))
-                    button = actionButton("Cancelar", Glyph.CLOSE, col(R.color.neutro_tonal), col(R.color.texto)) { queue.clear(); canceled.add(app.repo) }
+                    val cancelAction: () -> Unit = { queue.clear(); canceled.add(app.repo) }
+                    val failing = (failStart[app.repo] ?: 0L) > 0L
+                    button = actionButton("Cancelar", Glyph.CLOSE, col(R.color.neutro_tonal), col(R.color.texto), if (failing) null else cancelAction)
                 }
                 err != null -> {
                     if (rel != null) second.addView(text(mb(rel.size), 13f, col(R.color.texto_2), medium))
@@ -1611,7 +1723,7 @@ class MainActivity : Activity() {
                     val wlp = LinearLayout.LayoutParams(px(15), px(15))
                     if (rel != null) wlp.leftMargin = px(6)
                     second.addView(warn, wlp)
-                    if (exp) second.addView(chevron(), chevronLp())
+                    addChevron(exp)
                     button = actionButton("Repetir", Glyph.REFRESH, col(R.color.erro_suave), col(R.color.erro)) { retry(app) }
                 }
                 loading -> {
@@ -1622,17 +1734,17 @@ class MainActivity : Activity() {
                 }
                 st == "install" -> {
                     second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
-                    second.addView(chevron(), chevronLp())
+                    addChevron(true)
                     button = actionButton("Baixar", Glyph.DOWNLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { download(app) }
                 }
                 st == "update" -> {
                     second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
-                    second.addView(chevron(), chevronLp())
+                    addChevron(true)
                     button = actionButton("Atualizar", Glyph.UPLOAD, col(R.color.primaria), col(R.color.sobre_primaria)) { download(app) }
                 }
                 else -> {
                     second.addView(text(mb(rel?.size ?: 0L), 13f, col(R.color.texto_2), medium))
-                    second.addView(chevron(), chevronLp())
+                    addChevron(true)
                     button = actionButton("Atualizado", Glyph.CHECK, col(R.color.primaria_suave), col(R.color.sobre_primaria_suave), null)
                 }
             }
@@ -1641,9 +1753,26 @@ class MainActivity : Activity() {
             info.addView(second, slp)
             if (pr != null) {
                 val frac = if (pr.pct >= 0) pr.pct / 100f else 0f
-                val blp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(4))
-                blp.topMargin = px(6)
-                info.addView(BarView(this@MainActivity, frac, col(R.color.trilho), col(R.color.primaria)), blp)
+                val fs = failStart[app.repo] ?: 0L
+                val blp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(10))
+                blp.topMargin = px(2)
+                info.addView(BarView(this@MainActivity, frac, col(R.color.trilho), col(R.color.primaria), col(R.color.erro), dp, fs), blp)
+                if (fs > 0L) {
+                    // Cancelar desbota para 40% enquanto a barra vermelha fica parada
+                    val el = SystemClock.uptimeMillis() - fs
+                    button.alpha = 1f - 0.6f * (el / 200f).coerceIn(0f, 1f)
+                    if (el < 200L) button.animate().alpha(0.4f).setDuration(200L - el).start()
+                }
+            }
+            if (err != null) {
+                // ao virar Erro: 150 ms de fade (2ª linha e botão)
+                val age = System.currentTimeMillis() - (errMeta[app.repo]?.at ?: 0L)
+                if (age in 0L..149L) {
+                    val a0 = age / 150f
+                    second.alpha = a0; button.alpha = a0
+                    second.animate().alpha(1f).setDuration(150L - age).start()
+                    button.animate().alpha(1f).setDuration(150L - age).start()
+                }
             }
 
             val bg = shape(col(R.color.superficie), 20)
@@ -1657,33 +1786,74 @@ class MainActivity : Activity() {
                 setPadding(px(14), px(14), px(14), px(14))
                 background = bg; elevation = if (isDark) 0f else 2 * dp
                 addView(row)
-                if (exp && !loading) addView(detailsView(app, rel, err))
+            }
+            var openDetails: View? = null
+            if (exp && !loading) {
+                val d = detailsView(app, rel, err)
+                openDetails = d
+                card.addView(d)
             }
             if (!loading) {
                 card.isClickable = true
-                card.setOnClickListener {
-                    expanded = if (expanded == app.repo) null else app.repo
-                    notifyDataSetChanged()
-                }
+                card.setOnClickListener { toggleCard(app.repo) }
             }
-            return FrameLayout(this@MainActivity).apply {
-                setPadding(px(16), px(5), px(16), px(5)); addView(card)
+            val item = FrameLayout(this@MainActivity)
+            item.setPadding(px(16), px(5), px(16), px(5))
+            item.addView(card)
+            if (!loading) {
+                item.tag = CardRefs(app.repo, card, chev, err != null, { detailsView(app, rel, err) }, openDetails)
             }
+            return item
         }
     }
 }
 
-/** Barra de progresso reta (a onda do DESIGN.md fica para depois). */
-private class BarView(ctx: Context, private val frac: Float, private val track: Int, private val fill: Int) : View(ctx) {
+/**
+ * Barra de download em onda: a parte baixada é uma senoide (amplitude 2 dp, comprimento 12 dp, traço 3 dp) que corre
+ * para a direita (1 comprimento a cada 1,5 s); o resto é trilho reto. Em [flattenStart] (uptimeMillis) a onda achata
+ * e fica vermelha em 200 ms. A fase vem do relógio, então recriar a view não reinicia a animação.
+ */
+private class BarView(
+    ctx: Context, private val frac: Float, private val track: Int, private val fill: Int,
+    private val errColor: Int, private val dp: Float, private val flattenStart: Long
+) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    init {
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeWidth = 3f * dp
+    }
+
     override fun onDraw(canvas: Canvas) {
-        val r = height / 2f
+        val w = width.toFloat()
+        val cy = height / 2f
+        val half = paint.strokeWidth / 2f
+        val now = SystemClock.uptimeMillis()
+        val t = if (flattenStart > 0L) ((now - flattenStart) / 200f).coerceIn(0f, 1f) else 0f
+        val amp = 2f * dp * (1f - t)
+        val len = 12f * dp
+        val end = w * frac.coerceIn(0f, 1f)
+
         paint.color = track
-        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
-        if (frac > 0f) {
-            paint.color = fill
-            canvas.drawRoundRect(0f, 0f, width * frac.coerceIn(0f, 1f), height.toFloat(), r, r, paint)
+        if (end < w - half) canvas.drawLine(maxOf(end, half), cy, w - half, cy, paint)
+
+        if (end > 0f) {
+            paint.color = if (t > 0f) (ArgbEvaluator().evaluate(t, fill, errColor) as Int) else fill
+            val shift = ((now % 1500L) / 1500f) * len
+            val stop = maxOf(end, half + 1f)
+            path.reset()
+            var x = half
+            path.moveTo(x, cy + amp * Math.sin(2.0 * Math.PI * ((x - shift) / len)).toFloat())
+            while (x < stop) {
+                x = minOf(x + 2f * dp, stop)
+                path.lineTo(x, cy + amp * Math.sin(2.0 * Math.PI * ((x - shift) / len)).toFloat())
+            }
+            canvas.drawPath(path, paint)
         }
+        if (frac > 0f && (flattenStart == 0L || t < 1f)) postInvalidateOnAnimation()
     }
 }
 
