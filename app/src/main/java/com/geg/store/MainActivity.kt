@@ -818,7 +818,7 @@ class MainActivity : Activity() {
             }
             r.addView(left, LinearLayout.LayoutParams(0, wrap, 1f))
             var on = prefs.getBoolean(key, def)
-            val sw = SwitchView(this, on, col(R.color.primaria), col(R.color.trilho))
+            val sw = SwitchView(this, on, col(R.color.primaria), col(R.color.interruptor_off), col(R.color.sobre_primaria))
             val slp = LinearLayout.LayoutParams(px(48), px(28))
             slp.leftMargin = px(12)
             r.addView(sw, slp)
@@ -1869,7 +1869,7 @@ class MainActivity : Activity() {
                 lock.addView(Glyph(this@MainActivity, Glyph.LOCK, col(R.color.texto_2)), FrameLayout.LayoutParams(px(16), px(16), Gravity.CENTER))
                 content.addView(lock, rlp)
             } else {
-                val sw = SwitchView(this@MainActivity, on, col(R.color.primaria), col(R.color.trilho))
+                val sw = SwitchView(this@MainActivity, on, col(R.color.primaria), col(R.color.interruptor_off), col(R.color.sobre_primaria))
                 content.addView(sw, rlp)
                 content.isClickable = true
                 content.setOnClickListener {
@@ -2543,53 +2543,86 @@ private class Glyph(ctx: Context, private val kind: Int, tint: Int, private val 
  * deixando o trilho verde liso em 300 ms (ease-out). Ao desligar, o verde encolhe de volta para dentro do knob.
  * Só desenho; o toque é da linha.
  */
-private class SwitchView(ctx: Context, on: Boolean, private val trackOn: Int, private val trackOff: Int) : View(ctx) {
+/**
+ * Interruptor 48 × 28 (Figma "Interruptor · ondulação do toque"). Ao ligar, a bolinha (22 dp) desliza em 200 ms
+ * (ease-in-out) e solta do centro dela uma onda verde de borda ondulada (6 ondas) que acompanha a bolinha e cobre o
+ * trilho em 300 ms; ao desligar, o verde encolhe de volta para dentro da bolinha. Raio e amplitude seguem os quadros
+ * do Figma (0 / 80 / 160 / 240 / 300 ms). No toque aparece um halo verde a 18% dentro da bolinha.
+ */
+private class SwitchView(
+    ctx: Context, on: Boolean, private val trackOn: Int, private val trackOff: Int,
+    private val knobOn: Int = Color.WHITE, private val knobOff: Int = Color.WHITE
+) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clip = Path()
     private val wave = Path()
+    private val rect = RectF()
     private val dp = ctx.resources.displayMetrics.density
-    private var knob = if (on) 1f else 0f      // posição do knob (0 = esquerda, 1 = direita)
-    private var spread = if (on) 1f else 0f    // quanto do trilho já está verde (0 = nada, 1 = tudo)
+    private var knob = if (on) 1f else 0f      // posição da bolinha (0 = esquerda, 1 = direita)
+    private var phase = if (on) 1f else 0f     // linha do tempo da onda (0 = desligado, 1 = trilho todo verde)
+    private var halo = 0f                      // halo do toque (1 → 0 nos primeiros 80 ms)
+    private var knobAnim: ValueAnimator? = null
+    private var waveAnim: ValueAnimator? = null
+
+    // quadros do Figma: tempo (fração de 300 ms) → raio da onda e amplitude da borda, em dp
+    private val keyT = floatArrayOf(0f, 80f / 300f, 160f / 300f, 240f / 300f, 1f)
+    private val keyR = floatArrayOf(11f, 14.5f, 25f, 30f, 40f)
+    private val keyA = floatArrayOf(1.5f, 1.5f, 1.75f, 0.75f, 0f)
+
+    private fun key(arr: FloatArray, t: Float): Float {
+        if (t <= 0f) return arr[0]
+        for (i in 1 until keyT.size) {
+            if (t <= keyT[i]) {
+                val f = (t - keyT[i - 1]) / (keyT[i] - keyT[i - 1])
+                return arr[i - 1] + (arr[i] - arr[i - 1]) * f
+            }
+        }
+        return arr[arr.size - 1]
+    }
 
     fun animateTo(on: Boolean) {
+        knobAnim?.cancel(); waveAnim?.cancel()
         val k = ValueAnimator.ofFloat(knob, if (on) 1f else 0f)
-        k.duration = 200L
+        k.duration = (200L * Math.abs((if (on) 1f else 0f) - knob)).toLong().coerceAtLeast(1L)
         k.interpolator = AccelerateDecelerateInterpolator()
-        k.addUpdateListener { a ->
-            knob = a.animatedValue as Float
+        k.addUpdateListener { a -> knob = a.animatedValue as Float; invalidate() }
+        // a onda anda no tempo real dos quadros (linear); ao desligar, a mesma linha do tempo de trás para frente
+        val target = if (on) 1f else 0f
+        val w = ValueAnimator.ofFloat(phase, target)
+        w.duration = (300L * Math.abs(target - phase)).toLong().coerceAtLeast(1L)
+        w.interpolator = android.view.animation.LinearInterpolator()
+        w.addUpdateListener { a ->
+            phase = a.animatedValue as Float
+            if (on) halo = (1f - phase * 300f / 80f).coerceIn(0f, 1f)
             invalidate()
         }
-        val s = ValueAnimator.ofFloat(spread, if (on) 1f else 0f)
-        s.duration = 300L
-        s.interpolator = DecelerateInterpolator()
-        s.addUpdateListener { a ->
-            spread = a.animatedValue as Float
-            invalidate()
-        }
-        k.start()
-        s.start()
+        if (on) halo = 1f
+        knobAnim = k; waveAnim = w
+        k.start(); w.start()
     }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
         val r = h / 2f
+        val kr = r - 3f * dp                 // bolinha de 22 dp com 3 dp de folga
+        val cx = r + (w - h) * knob
+        rect.set(0f, 0f, w, h)
         paint.style = Paint.Style.FILL
         paint.color = trackOff
-        canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
-        val cx = r + (w - h) * knob
-        if (spread >= 1f) {
+        canvas.drawRoundRect(rect, r, r, paint)
+        if (phase >= 1f) {
             paint.color = trackOn
-            canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
-        } else if (spread > 0f) {
+            canvas.drawRoundRect(rect, r, r, paint)
+        } else if (phase > 0f) {
             clip.reset()
-            clip.addRoundRect(RectF(0f, 0f, w, h), r, r, Path.Direction.CW)
+            clip.addRoundRect(rect, r, r, Path.Direction.CW)
             canvas.save()
             canvas.clipPath(clip)
-            val radius = spread * (maxOf(cx, w - cx) + h)
-            val amp = dp * (1f - spread)
+            val radius = key(keyR, phase) * dp
+            val amp = key(keyA, phase) * dp
             wave.reset()
-            val steps = 90
+            val steps = 96
             for (i in 0..steps) {
                 val ang = 2.0 * Math.PI * i / steps
                 val rr = maxOf(radius + amp * Math.sin(6.0 * ang).toFloat(), 0f)
@@ -2602,8 +2635,12 @@ private class SwitchView(ctx: Context, on: Boolean, private val trackOn: Int, pr
             canvas.drawPath(wave, paint)
             canvas.restore()
         }
-        paint.color = Color.WHITE
-        canvas.drawCircle(cx, r, r - h * 0.14f, paint)
+        paint.color = ArgbEvaluator().evaluate(knob, knobOff, knobOn) as Int
+        canvas.drawCircle(cx, r, kr, paint)
+        if (halo > 0f) {
+            paint.color = (trackOn and 0x00FFFFFF) or ((0.18f * 255 * halo).toInt() shl 24)
+            canvas.drawCircle(cx, r, 7f * dp, paint)
+        }
     }
 }
 

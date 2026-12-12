@@ -151,6 +151,10 @@ e solta uma onda verde que nasce do centro dela e se espalha pelo trilho com a b
 1 dp → 0), como uma gota caindo na água; em 300 ms (ease-out) o trilho fica verde liso. Ao desligar, o verde encolhe de
 volta para dentro da bolinha. No Android: `View` própria que desenha o trilho e o `Path` ondulado com `clipPath`,
 animada por `ValueAnimator`, sem biblioteca. Os chips de filtro ficam com a troca simples (sem onda).
+Valores medidos nos quadros do Figma (em dp, tamanho real): raio da onda 11 → 14,5 → 25 → 30 → cobre o trilho e
+amplitude da borda 1,5 → 1,5 → 1,75 → 0,75 → 0, em 0 / 80 / 160 / 240 / 300 ms. Bolinha de 22 dp (3 dp de folga);
+no toque, halo `primaria` a 18% (14 dp) dentro dela. Trilho desligado `#C9D2C6` / `#3A463D` (`interruptor_off`);
+bolinha branca, e no escuro ligada fica `#06210A` (`sobre-primaria`).
 
 ### Rolagem
 Seção **Rolagem · cartões somem suave**. Os cartões passam por baixo do cabeçalho fixo e somem numa faixa de 32 dp
