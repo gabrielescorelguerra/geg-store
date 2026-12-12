@@ -1,10 +1,15 @@
 # Design da GEG Store
 
-Arquivo Figma: https://www.figma.com/design/NhnU3tu6YZyTlazm0kmcAF
+**Guia comum geg-labs** (tokens, componentes, movimento, ícones): https://github.com/geg-labs/.github/tree/main/design
+— a loja segue o nível **Estrito** e é a implementação de referência. Biblioteca no Figma:
+https://www.figma.com/design/ZVnuHxZBYCavzsDaWTqVX5
+
+Arquivo Figma da loja (telas e propostas): https://www.figma.com/design/NhnU3tu6YZyTlazm0kmcAF
 - Página **GEG Store · Final (A)**: componentes e telas da direção escolhida.
 - Página **Direções**: as 3 propostas iniciais (A · Laboratório, B · Terminal, C · Bento) e os ícones de app.
 
-Este documento descreve o design proposto. Implementação em andamento, por fatias (cores, cabeçalho, cartão, cartão expandido, Ajustes com token + tema, chips/busca/Atualizar tudo e Escolher apps já feitos; o resto do documento ainda é só proposta); ver "Implementação" no fim e o CLAUDE.md.
+Este documento guarda só o que é específico da loja. Cores, tipografia, medidas, sombras, animações (ondas,
+interruptor, cascata, rolagem) e a anatomia dos componentes estão no guia comum; mude lá primeiro.
 
 ## Direção escolhida: A · Laboratório
 Puxa direto do logo da geg-labs: cabeçalho com gradiente verde e padrão orgânico, cartões brancos (ou escuros)
@@ -13,78 +18,16 @@ flutuando por cima do cabeçalho, botões em pílula. Lista de apps (não grade)
 Decisões tomadas com o dono:
 - **Lista**, um cartão por app.
 - **2ª linha do cartão = só o tamanho do APK** (ex.: `4,2 MB`). Sem build/tag na lista.
-  Exceções: baixando (`64% · 2,7 de 4,2 MB` + barra). No erro a linha continua `4,2 MB`, com um ⚠ vermelho no lugar da seta.
+  Exceções: baixando (`64% · 2,7 de 4,2 MB` + barra). No erro a linha continua `4,2 MB`, com ⚠ vermelho antes e a seta ⌄ depois.
 - **Detalhes de dev expandem no lugar**: tocar no cartão abre os detalhes; um aberto por vez; seta ⌄/⌃ ao lado do tamanho.
 - **Navegação pelo menu ⋮** (Buscar novidades, Escolher apps, Ajustes), abrindo telas próprias em vez de diálogos.
 
-## Cores
-Valores para `res/values/colors.xml` (Claro) e `res/values-night/colors.xml` (Escuro).
-
-| Token                  | Claro     | Escuro    | Uso |
-|------------------------|-----------|-----------|-----|
-| `fundo`                | `#F2F6EF` | `#0B110D` | fundo da janela |
-| `superficie`           | `#FFFFFF` | `#151E18` | cartões, grupos, menu |
-| `superficie-2`         | `#F4F7F2` | `#1B251E` | caixa de notas da release, segmentado |
-| `texto`                | `#0F1A12` | `#E7EFE8` | texto principal |
-| `texto-2`              | `#5F6E63` | `#93A396` | texto secundário, rótulos |
-| `primaria`             | `#168A14` | `#5BCB2E` | botões Baixar/Atualizar, progresso, interruptor ligado |
-| `sobre-primaria`       | `#FFFFFF` | `#06210A` | texto/ícone sobre `primaria` |
-| `primaria-suave`       | `#E3F3DC` | `#1C3A1D` | botão "Atualizado", chips selecionados, "Alterar/Limpar" |
-| `sobre-primaria-suave` | `#146C12` | `#8EE06A` | texto sobre `primaria-suave`, texto de progresso |
-| `erro`                 | `#C62A1E` | `#FF7A6E` | ícone ⚠, texto do Repetir, título "Último erro", Desinstalar |
-| `erro-suave`           | `#FDECEA` | `#3A1C1A` | fundo do Repetir, do chip Desinstalar e do bloco "Último erro" |
-| `esqueleto`            | `#E4EBE1` | `#212B24` | estado carregando |
-| `trilho`               | `#E2E9DF` | `#26332A` | fundo de barras de progresso |
-| `contorno`             | `#E1E7DE` | `#26302A` | divisores (nos detalhes a 70%) |
-| `neutro-tonal`         | `#EBF0E8` | `#243028` | fundo do botão Cancelar e dos chips dos detalhes |
-| `cabecalho-inicio`     | `#7CC51E` | `#3F7F12` | gradiente do cabeçalho (topo/esquerda) |
-| `cabecalho-fim`        | `#00930F` | `#05570E` | gradiente do cabeçalho (baixo/direita) |
-
-O verde da marca vem do logo: `#74C01C` → `#00940F`. No escuro, o cartão não tem sombra, só uma borda branca a 6%.
-No Figma as cores estão aplicadas como variantes `Tema=Claro/Escuro`: o plano Starter só permite 1 modo por coleção de variáveis.
-
-## Tipografia
-Fonte principal: **Plus Jakarta Sans** (Google Fonts, OFL). Detalhes técnicos: **JetBrains Mono**.
-No Android: colocar os `.ttf` em `res/font/` ou `assets/` e carregar com `Typeface.createFromAsset` (funciona no minSdk 24, sem biblioteca).
-Alternativa sem arquivos extras: Roboto do sistema com os mesmos tamanhos e pesos.
-
-| Estilo          | Fonte / peso              | Tamanho / altura da linha |
-|-----------------|---------------------------|---------------------------|
-| Título/App bar  | Plus Jakarta Sans ExtraBold | 24 / 30 |
-| Título/Seção    | Plus Jakarta Sans Bold    | 18 / 24 |
-| Cartão/Nome     | Plus Jakarta Sans Bold    | 16 / 22 |
-| Cartão/Meta     | Plus Jakarta Sans Medium  | 13 / 18 |
-| Botão           | Plus Jakarta Sans Bold    | 14 / 18 |
-| Corpo           | Plus Jakarta Sans Medium  | 14 / 20 |
-| Rótulo          | Plus Jakarta Sans SemiBold | 12 / 16 (seções em maiúsculas, +8% de espaçamento) |
-| Dev/Valor       | JetBrains Mono Medium     | 12 / 18 |
-
-## Medidas
-- Tela de referência: 412 × 915 dp.
-- Margem lateral: 16 dp. Espaço entre cartões: 10 dp.
-- Cartão: padding 14, raio 20, ícone 52 com raio 14, 14 entre ícone e texto.
-- Botão de ação: **largura fixa de 132 dp** (todos iguais, conteúdo centralizado), padding vertical 9, raio 999, ícone 16 + 6 de espaço.
-- Cabeçalho: 212 dp de altura; barra do app em y = 48 (44 dp), chips em y = 112 (20 dp abaixo da barra), lista em y = 172 (sobrepõe 40 dp).
-- Rolando: o cabeçalho encolhe até 166 dp (barra + chips fixos); os cartões passam por baixo e somem numa faixa de 32 dp.
-- Grupos (Ajustes / Escolher apps): raio 20; itens com padding 16 × 12; divisores de 1 dp com recuo.
-- Ícones de interface: traço 2 px, pontas arredondadas (estilo Lucide), 16/20/22 dp.
-
-## Componentes (página Final → seção "Componentes")
-- **Cartão de app**: `Estado` × `Tema`. Estados:
-  - **Não instalado**: tamanho + botão **Baixar** (preenchido).
-  - **Atualização**: tamanho + botão **Atualizar** (preenchido).
-  - **Atualizado**: tamanho + **Atualizado** (tonal, com ✓, desabilitado).
-  - **Baixando**: `64% · 2,7 de 4,2 MB`, barra de progresso e botão **✕ Cancelar** (tonal: fundo `neutro-tonal`, sem borda, mesma largura).
-  - **Erro**: `4,2 MB` + ⚠ vermelho (triângulo preenchido, 15 dp) no lugar da seta + botão **Repetir** (tonal: fundo `erro-suave`, texto e ícone `erro`).
-    Um único estado para qualquer falha (download, API, APK inválido, instalação). O motivo fica no expandido.
-  - **Carregando**: esqueleto no ícone, na 2ª linha e no botão (o nome já vem do `apps.json`).
-  - **Expandido**: detalhes de dev (ver abaixo).
-  - **Erro expandido**: igual ao Expandido, com ⚠ + ⌃ na 2ª linha, botão Repetir e o bloco **Último erro** logo abaixo do divisor.
-- **Botão de ação**: `Ação` (Baixar / Atualizar / Atualizado / Repetir) × `Tema`, todos com 132 dp de largura.
-  O esqueleto do botão (carregando) também tem 132 dp, então a coluna da direita fica sempre alinhada.
-- **Interruptor**: `Ligado` × `Tema`, 48 × 28.
-- **Ícone de app** (página Direções): estilo do logo (gradiente diagonal, ondas brancas a ~8–10%, sombra longa a 10%,
-  glifo branco). Cada app tem a sua cor; o GEG Store é o carrinho verde. O arredondamento é definido onde o ícone é usado.
+## Uso dos componentes na loja
+Anatomia e medidas em `componentes.md` do guia (Cartão de app, Botão de ação, Chips, Interruptor, Menu, Diálogo, Cabeçalho).
+- **Cartão de app**: um único estado **Erro** para qualquer falha (download, API, APK inválido, instalação); o motivo
+  fica no expandido. **Carregando** já mostra o nome (vem do `apps.json`). **Erro expandido**: ⚠ + ⌃ na 2ª linha,
+  botão Repetir e o bloco **Último erro** logo abaixo do divisor.
+- **Ícone de app**: a loja é o carrinho verde; os ícones dos outros apps estão na página Direções.
 
 ### Cartão expandido (detalhes de dev)
 Abaixo de um divisor:
@@ -121,45 +64,16 @@ Catálogo de mensagens curtas:
 | Usuário recusou a instalação | `Instalação cancelada` |
 | Outro | `Erro HTTP 500` (ou a classe da exceção) |
 
-## Animações
-Definidas aqui; a sensação final é ajustada no aparelho depois de implementar (`ValueAnimator` / `View.animate()`, sem biblioteca).
+## Animações específicas da loja
+Valores gerais em `movimento.md` do guia. Aqui só a sequência do download:
 
 | Momento | O que anima | Duração / curva |
 |---|---|---|
 | Download falha | onda da barra achata e muda de verde para `erro`; Cancelar desbota para 40% | 200 ms, ease-out |
 | Pausa | barra vermelha parada visível | ~1 s |
-| Vira estado Erro | barra e texto de progresso somem, `4,2 MB ⚠` entra; botão troca para Repetir | 150 ms, fade |
-| Expandir/recolher cartão | altura + seta gira 180° | 250 ms, ease-in-out |
+| Vira estado Erro | barra e texto de progresso somem, `⚠ 4,2 MB ⌄` entra; botão troca para Repetir | 150 ms, fade |
 
 Na página Final há a seção **Transição · download → erro** com os três passos.
-
-### Ondas do logo (identidade em movimento)
-Bem sutis. Seção **Ondas · movimento** na página Final.
-1. **Cabeçalho em repouso**: cada linha do padrão orgânico vai e volta na horizontal (±16 dp, ciclo de 20 s, ease-in-out),
-   com velocidades diferentes por camada (1×, 0,7×, 1,3×). Pausa quando a Activity não está visível e quando o sistema
-   está com animações desligadas (`Settings.Global.ANIMATOR_DURATION_SCALE == 0`).
-2. **Puxar para atualizar** (substitui o círculo padrão): o cabeçalho estica com o dedo e as ondas sobem e ficam mais
-   altas (até 1,7×). No lugar dos chips aparece `Solte para buscar` e depois `Buscando… 3 de 6`; ondas balançam (1,2 s)
-   até terminar e voltam ao repouso em 400 ms.
-3. **Barra de download em onda**: a parte baixada é uma linha senoidal (amplitude 2 dp, comprimento 12 dp, traço 3 dp)
-   que corre para a direita (1 comprimento a cada 1,5 s); o restante é trilho reto. Ao completar, achata em 200 ms;
-   ao falhar, achata e fica vermelha. Desenho com `Path` num `View` próprio, sem biblioteca.
-
-### Interruptor (on/off): ondulação do toque
-Seção **Interruptor · ondulação do toque** (Escolher apps e Ajustes). Ao ligar, a bolinha desliza (200 ms, ease-in-out)
-e solta uma onda verde que nasce do centro dela e se espalha pelo trilho com a borda ondulada (6 ondas, amplitude
-1 dp → 0), como uma gota caindo na água; em 300 ms (ease-out) o trilho fica verde liso. Ao desligar, o verde encolhe de
-volta para dentro da bolinha. No Android: `View` própria que desenha o trilho e o `Path` ondulado com `clipPath`,
-animada por `ValueAnimator`, sem biblioteca. Os chips de filtro ficam com a troca simples (sem onda).
-Valores medidos nos quadros do Figma (em dp, tamanho real): raio da onda 11 → 14,5 → 25 → 30 → cobre o trilho e
-amplitude da borda 1,5 → 1,5 → 1,75 → 0,75 → 0, em 0 / 80 / 160 / 240 / 300 ms. Bolinha de 22 dp (3 dp de folga);
-no toque, halo `primaria` a 18% (14 dp) dentro dela. Trilho desligado `#C9D2C6` / `#3A463D` (`interruptor_off`);
-bolinha branca, e no escuro ligada fica `#06210A` (`sobre-primaria`).
-
-### Rolagem
-Seção **Rolagem · cartões somem suave**. Os cartões passam por baixo do cabeçalho fixo e somem numa faixa de 32 dp
-(opacidade 100% → 0%, escala 1 → 0,97), sem corte seco. No Android: `listView.isVerticalFadingEdgeEnabled = true` +
-`setFadingEdgeLength(32 dp)`, e um `OnScrollListener` ajusta alpha/escala do primeiro item visível.
 
 ## Telas
 1. **Lista** (Claro/Escuro). Cabeçalho em gradiente com: logo, "GEG Store", busca, menu ⋮ e a linha de **chips de filtro**
@@ -221,10 +135,3 @@ Seção **Rolagem · cartões somem suave**. Os cartões passam por baixo do cab
 - Baixar só no Wi-Fi.
 - Ver e limpar os APKs baixados; apagar o APK depois de instalar.
 - Sobre: versão da loja e link do repo.
-
-## Implementação (para uma sessão futura)
-- Tudo continua em views programáticas: cartões com `GradientDrawable`, cabeçalho com `GradientDrawable` (orientação TL_BR)
-  e o padrão orgânico como `VectorDrawable` por cima. A expansão é um `Set<String>` de repos abertos + `notifyDataSetChanged()`.
-- Começar por: cores novas, cabeçalho, cartão com tamanho + expansão e tela de Ajustes (movendo o token para lá).
-  Segundo plano, notificações e versões anteriores ficam depois.
-- Validar sempre pelo build do GitHub Actions (não há SDK no ambiente do Claude).
