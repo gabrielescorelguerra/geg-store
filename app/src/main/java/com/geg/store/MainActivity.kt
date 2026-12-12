@@ -49,6 +49,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -166,6 +167,15 @@ class MainActivity : Activity() {
     private var pickerAdapter: PickerAdapter? = null
     private lateinit var listView: ListView
     private lateinit var chipsRow: LinearLayout
+    private var chipsScroller: View? = null
+    private var pullLabel: TextView? = null
+    private var headerBase = 0
+    private var pullPx = 0f
+    private var pullY0 = 0f
+    private var pulling = false
+    private var refreshing = false
+    private var pullAnim: ValueAnimator? = null
+    @Volatile private var listLoaded = true
     private lateinit var barView: View
     private var headerView: HeaderView? = null
     private lateinit var searchBox: View
@@ -226,7 +236,8 @@ class MainActivity : Activity() {
         // 1) gradiente: barra (44) + 20 + chips (36) + 24 de respiro + 40 que os cartões sobrepõem
         val header = HeaderView(this)
         headerView = header
-        root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, top + (164 * dp).toInt()))
+        headerBase = top + (164 * dp).toInt()
+        root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, headerBase))
 
         // 2) lista: começa logo abaixo da barra; os cartões ficam sobre o gradiente
         val list = ListView(this)
@@ -236,6 +247,7 @@ class MainActivity : Activity() {
         list.clipToPadding = false
         list.setPadding(0, (24 * dp).toInt(), 0, (24 * dp).toInt())
         listView = list
+        list.setOnTouchListener { _, ev -> handlePull(ev) }
         // rolagem: os cartões esmaecem numa faixa de 32 dp no topo da lista e encolhem de leve (1 → 0,97)
         list.isVerticalFadingEdgeEnabled = true
         list.setFadingEdgeLength((32 * dp).toInt())
@@ -366,6 +378,16 @@ class MainActivity : Activity() {
         chipsLp.topMargin = top + barH + (20 * dp).toInt()
         root.addView(scroller, chipsLp)
         chipsRow = cr
+        chipsScroller = scroller
+        val label = TextView(this)
+        label.textSize = 14f
+        label.typeface = Fonts.bold
+        label.setTextColor(Color.WHITE)
+        label.gravity = Gravity.CENTER_VERTICAL
+        label.setPadding((20 * dp).toInt(), 0, 0, 0)
+        label.alpha = 0f
+        pullLabel = label
+        root.addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (36 * dp).toInt()).also { it.topMargin = chipsLp.topMargin })
 
         mainRoot = root
         if (savedInstanceState?.getBoolean("settings") == true) showSettings() else setContentView(root)
@@ -462,9 +484,108 @@ class MainActivity : Activity() {
             override fun onAnimationEnd(animation: Animator) {
                 d.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
                 d.requestLayout()
+                revealCard(r.card)
             }
         })
         a.start()
+    }
+
+    /** Depois de expandir, rola a lista o suficiente para o cartão aparecer inteiro. */
+    private fun revealCard(card: View) {
+        var v: View = card
+        while (v.parent != null && v.parent !== listView) v = v.parent as? View ?: return
+        if (v.parent !== listView) return
+        val over = v.bottom - (listView.height - (16 * resources.displayMetrics.density).toInt())
+        if (over > 0) listView.smoothScrollBy(over, 250)
+    }
+
+    // ---------- puxar para atualizar ----------
+
+    private fun handlePull(ev: MotionEvent): Boolean {
+        val dp = resources.displayMetrics.density
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { pullY0 = ev.rawY; pulling = false }
+            MotionEvent.ACTION_MOVE -> {
+                if (refreshing || inSettings || inPicker) return false
+                if (listView.canScrollVertically(-1)) { pullY0 = ev.rawY; return false }
+                val dy = ev.rawY - pullY0
+                if (dy > 8 * dp) {
+                    if (!pulling) {
+                        pulling = true
+                        pullAnim?.cancel()
+                        val c = MotionEvent.obtain(ev)
+                        c.action = MotionEvent.ACTION_CANCEL
+                        listView.onTouchEvent(c)
+                        c.recycle()
+                    }
+                    setPull(minOf(dy * 0.5f, 100 * dp))
+                    return true
+                } else if (pulling) {
+                    pulling = false
+                    setPull(0f)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (pulling) {
+                pulling = false
+                if (ev.actionMasked == MotionEvent.ACTION_UP && pullPx >= 64 * dp) startRefresh() else animatePull(0f)
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Estica o cabeçalho (e a lista) em [v] px; as ondas sobem até 1,7× e os chips dão lugar ao texto. */
+    private fun setPull(v: Float) {
+        val dp = resources.displayMetrics.density
+        pullPx = v
+        val h = headerView ?: return
+        h.layoutParams.height = headerBase + v.toInt()
+        h.requestLayout()
+        listView.translationY = v
+        val prog = (v / (64 * dp)).coerceIn(0f, 1f)
+        h.boost = 1f + 0.7f * prog
+        chipsScroller?.alpha = 1f - prog
+        pullLabel?.alpha = prog
+        if (!refreshing) pullLabel?.text = if (v >= 64 * dp) "Solte para buscar" else "Puxe para buscar"
+    }
+
+    private fun animatePull(to: Float, end: (() -> Unit)? = null) {
+        pullAnim?.cancel()
+        val a = ValueAnimator.ofFloat(pullPx, to)
+        a.duration = 400L
+        a.interpolator = DecelerateInterpolator()
+        a.addUpdateListener { setPull(it.animatedValue as Float) }
+        a.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) { end?.invoke() }
+        })
+        pullAnim = a
+        a.start()
+    }
+
+    private fun startRefresh() {
+        val dp = resources.displayMetrics.density
+        refreshing = true
+        headerView?.busy = true
+        pullLabel?.text = "Buscando…"
+        animatePull(56 * dp)
+        listLoaded = false
+        reload()
+        val t0 = System.currentTimeMillis()
+        val tick = object : Runnable {
+            override fun run() {
+                val done = apps.count { releases.containsKey(it.repo) || errors.containsKey(it.repo) }
+                val finished = listLoaded && apps.isNotEmpty() && done >= apps.size
+                if (finished || System.currentTimeMillis() - t0 > 45000L) {
+                    refreshing = false
+                    headerView?.busy = false
+                    animatePull(0f) { headerView?.boost = 1f }
+                    return
+                }
+                if (listLoaded) pullLabel?.text = "Buscando… $done de ${apps.size}"
+                ui.postDelayed(this, 250L)
+            }
+        }
+        ui.postDelayed(tick, 400L)
     }
 
     private fun collapseCard(r: CardRefs) {
@@ -1188,7 +1309,7 @@ class MainActivity : Activity() {
                 .map { AppEntry(it.substringAfter('/'), it) }
             val all = list + chosen
             val fixedSet = list.map { it.repo }.toSet()
-            ui.post { fixed = fixedSet; apps.clear(); apps.addAll(all); releases.clear(); adapter.notifyDataSetChanged() }
+            ui.post { fixed = fixedSet; apps.clear(); apps.addAll(all); releases.clear(); listLoaded = true; adapter.notifyDataSetChanged() }
             all.forEach { app -> pool.execute { fetchRelease(app) } }
         }
     }
@@ -2621,6 +2742,20 @@ class HeaderView(context: Context) : View(context) {
     private var anim: ValueAnimator? = null
     private val clip = Rect()
 
+    /** Multiplicador da amplitude das ondas (1 em repouso, até 1,7 ao puxar). */
+    var boost = 1f
+        set(v) {
+            field = v
+            invalidate()
+        }
+
+    /** Enquanto busca, as ondas balançam (ciclo de 1,2 s). */
+    var busy = false
+        set(v) {
+            field = v
+            invalidate()
+        }
+
     var shrink = 0f
         set(v) {
             if (v != field) {
@@ -2663,10 +2798,11 @@ class HeaderView(context: Context) : View(context) {
         grad.draw(canvas)
         line.strokeWidth = 1.5f * dp
         for (i in 0 until 3) {
-            val dx = 16f * dp * Math.sin(2.0 * Math.PI * t * speeds[i]).toFloat()
+            var dx = 16f * dp * Math.sin(2.0 * Math.PI * t * speeds[i]).toFloat()
+            if (busy) dx += 8f * dp * Math.sin(2.0 * Math.PI * (System.currentTimeMillis() % 1200L) / 1200.0 + i).toFloat()
             line.alpha = alphas[i]
             val base = height * (0.38f + 0.22f * i)
-            val amp = (22f + 8f * i) * dp
+            val amp = (22f + 8f * i) * dp * boost
             val len = (w + 48f * dp) / (1.6f + 0.5f * i)
             path.reset()
             var x = -24f * dp
@@ -2681,6 +2817,7 @@ class HeaderView(context: Context) : View(context) {
             canvas.drawPath(path, line)
         }
         canvas.restore()
+        if (busy) postInvalidateOnAnimation()
     }
 }
 
